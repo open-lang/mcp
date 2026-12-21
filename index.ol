@@ -20,7 +20,7 @@ share use lib.protocol_meta {
     with_request_meta,
 }
 share use lib.jsonrpc {
-    JSONRPC_VERSION, parse_rpc_message, rpc_request, rpc_notification, rpc_result, rpc_error, encode_rpc,
+    JSONRPC_VERSION, deep_to_map, parse_rpc_message, rpc_request, rpc_notification, rpc_result, rpc_error, encode_rpc,
 }
 share use lib.handle { mint_handle, verify_handle }
 share use lib.tool { define_tool, tool_descriptor, invoke_tool, fail_tool }

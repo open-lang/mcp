@@ -1,6 +1,7 @@
 //! Stateless HMAC-signed handles (SEP-2567) for cross-call state without sessions.
 
 use lib.error { McpError, InvalidParams }
+use lib.jsonrpc { deep_to_map }
 
 fn constant_time_equal(left: String, right: String) -> Bool = {
     if str.length(left) != str.length(right) => return false
@@ -50,5 +51,5 @@ share fn verify_handle(secret: String, expected_kind: String, token: String, opt
         let now_ms = opts.now_ms ?? time.now_ms()
         if now_ms > exp_ms => return Err(InvalidParams("state handle expired", ()))
     }
-    Ok(map_get(envelope, "payload"))
+    Ok(deep_to_map(map_get(envelope, "payload")))
 }

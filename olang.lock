@@ -1,7 +1,7 @@
 version = 1
 
 [package.codec]
-checksum = "ec7562b746b9055daef4839233de521063394e8cd513c22535d9389f30af701f"
+checksum = "b99a611e1751a1cd6ab9a8618dedeeac67b99ff58fffbc303c19b137ee48040f"
 dependencies = []
 
 [package.codec.source]
@@ -9,7 +9,7 @@ kind = "path"
 path = "../codec"
 
 [package.fetch]
-checksum = "90d6fbbc5659aee99912974d25d99894ba7559338c5ba5c34c91e5f128c44f11"
+checksum = "09947b4d0299a1b1e2e0761fe7af0a034f7b82b7d4ef530127fc092147a9a23d"
 dependencies = ["codec"]
 
 [package.fetch.source]

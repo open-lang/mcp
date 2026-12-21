@@ -2,13 +2,14 @@
 
 use lib.error {
     McpError, MethodNotFound, InvalidParams, UnsupportedProtocolVersion, ToolNotFound,
+    ProtocolError, RPC_INTERNAL_ERROR,
 }
 use lib.protocol_meta {
     MCP_VERSION_LATEST, MCP_VERSION_LEGACY,
     META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO,
     META_SERVER_INFO, META_LOG_LEVEL,
 }
-use lib.jsonrpc { rpc_result, rpc_error, rpc_notification }
+use lib.jsonrpc { deep_to_map, rpc_result, rpc_error, rpc_notification }
 use lib.tool { tool_descriptor, invoke_tool }
 use lib.resource { resource_descriptor, template_descriptor, read_resource_entry }
 use lib.prompt { prompt_descriptor }
@@ -31,12 +32,29 @@ share fn new_server(opts = {}) = {
     tool_middlewares: [],
     broker: opts.broker ?? new_broker(),
     sessions: cell(#{}),
+    session_seq: cell(0),
 }
 
-share fn add_tool(server, tool) = { ...server, tools: server.tools + [tool] }
-share fn add_resource(server, res) = { ...server, resources: server.resources + [res] }
-share fn add_resource_template(server, tmpl) = { ...server, resource_templates: server.resource_templates + [tmpl] }
-share fn add_prompt(server, prompt) = { ...server, prompts: server.prompts + [prompt] }
+fn upsert_by_key(items: [Any], key_fn, entry) -> [Any] = {
+    let target_k = key_fn(entry)
+    let mut replaced = false
+    let mut out = []
+    for item in items {
+        if key_fn(item) == target_k => {
+            out = out + [entry]
+            replaced = true
+        } else => {
+            out = out + [item]
+        }
+    }
+    if !replaced => { out = out + [entry] }
+    out
+}
+
+share fn add_tool(server, tool) = { ...server, tools: upsert_by_key(server.tools, (t) => t.name, tool) }
+share fn add_resource(server, res) = { ...server, resources: upsert_by_key(server.resources, (r) => r.uri, res) }
+share fn add_resource_template(server, tmpl) = { ...server, resource_templates: upsert_by_key(server.resource_templates, (t) => t.uriTemplate, tmpl) }
+share fn add_prompt(server, prompt) = { ...server, prompts: upsert_by_key(server.prompts, (p) => p.name, prompt) }
 share fn add_extension(server, ext) = { ...server, extensions: server.extensions + [ext] }
 share fn use_tool_middleware(server, mw) = { ...server, tool_middlewares: server.tool_middlewares + [mw] }
 share fn with_compat(server, versions: [String]) = { ...server, compat: versions }
@@ -134,7 +152,11 @@ share fn with_tool_logging(server, hook) =
         let started = time.now_ms()
         let res = next(t, ctx, args)
         let elapsed = time.now_ms() - started
-        hook({ tool: t.name, ok: is_ok(res), duration_ms: elapsed, principal: map_get(ctx, "principal") })
+        let ok_flag = match res {
+            Ok(out) => !(map_get(out, "isError") ?? false),
+            Err(_) => false,
+        }
+        hook({ tool: t.name, ok: ok_flag, duration_ms: elapsed, principal: map_get(ctx, "principal") })
         res
     })
 
@@ -169,13 +191,27 @@ share fn dispatch_core(server, method: String, params: Map, ctx, opts) -> Result
         let name = to_string(map_get(params, "name") ?? "")
         let found = find_prompt(server, name)
         if found == () => return Err(InvalidParams(`unknown prompt '${name}'`, ()))
-        let args = map_get(params, "arguments") ?? #{}
-        (found.get)(ctx, args)
+        let raw_args = map_get(params, "arguments") ?? #{}
+        let args = if typeof(raw_args) == "Map" || typeof(raw_args) == "Object" || typeof(raw_args) == "JsonObject" =>
+            deep_to_map(raw_args)
+        else => #{}
+        for arg_spec in found.arguments {
+            let is_req = map_get(arg_spec, "required") ?? false
+            let arg_name = to_string(map_get(arg_spec, "name") ?? "")
+            if is_req && (!map_has_key(args, arg_name) || map_get(args, arg_name) == ()) => {
+                return Err(InvalidParams(`missing required prompt argument '${arg_name}'`, ()))
+            }
+        }
+        match attempt(() => (found.get)(ctx, args)) {
+            Ok(inner) => inner,
+            Err(raised) => Err(ProtocolError(RPC_INTERNAL_ERROR, to_string(raised))),
+        }
     }
     else if method == "subscriptions/listen" => {
         let filter = normalize_subscription_filter(params)
-        let sink = opts.on_notification ?? ((n) => ())
-        let sub_id = (server.broker.subscribe)(filter, sink)
+        let long_lived_sink = opts.long_lived_sink ?? ((n) => ())
+        let ack_sink = opts.on_notification ?? ((n) => ())
+        let sub_id = (server.broker.subscribe)(filter, long_lived_sink, ack_sink)
         Ok(#{ "subscriptionId": sub_id, "filter": filter })
     }
     else => dispatch_extension(server.extensions, method, ctx, params)
@@ -185,14 +221,20 @@ share fn handle_request(server, msg: Map, opts = {}) -> Result<Map, McpError> = 
     let has_id = map_has_key(msg, "id")
     let req_id = map_get(msg, "id")
     let method = to_string(map_get(msg, "method") ?? "")
-    let params = map_get(msg, "params") ?? #{}
-    let req_meta = map_get(params, "_meta") ?? #{}
+    let raw_params = map_get(msg, "params")
+    let params = if raw_params != () && (typeof(raw_params) == "Map" || typeof(raw_params) == "Object" || typeof(raw_params) == "JsonObject") =>
+        deep_to_map(raw_params)
+    else => #{}
+    let raw_meta = map_get(params, "_meta")
+    let req_meta = if raw_meta != () && (typeof(raw_meta) == "Map" || typeof(raw_meta) == "Object" || typeof(raw_meta) == "JsonObject") =>
+        deep_to_map(raw_meta)
+    else => #{}
     let notifs = cell([])
     let emit = (n) => {
         cell.update(notifs, (xs) => xs + [n])
         if opts.on_notification != () => { (opts.on_notification)(n) }
     }
-    let eff_opts = { ...opts, on_notification: emit }
+    let eff_opts = { ...opts, on_notification: emit, long_lived_sink: opts.on_notification }
 
     // Notifications require no JSON-RPC response.
     if !has_id => {
@@ -205,7 +247,9 @@ share fn handle_request(server, msg: Map, opts = {}) -> Result<Map, McpError> = 
     // Legacy 2025-11-25 methods are handled when compat includes that version.
     let legacy_ok = contains(server.compat ?? [], MCP_VERSION_LEGACY)
     if method == "initialize" && legacy_ok => {
-        let sid = `sess_${time.now_ms()}`
+        let seq_n = cell.get(server.session_seq) + 1
+        cell.set(server.session_seq, seq_n)
+        let sid = `sess_${time.now_ms()}_${seq_n}`
         let legacy_res = #{
             "protocolVersion": MCP_VERSION_LEGACY,
             "capabilities": server_capabilities(server),

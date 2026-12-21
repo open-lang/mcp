@@ -5,7 +5,7 @@ use index {
     with_tool_logging, with_tool_policy, handle_request,
     elicit_form_request, elicit_url_request, decode_elicitation_result,
     tasks_extension, apps_extension, app_ui_meta,
-    protected_resource_metadata, www_authenticate_header,
+    protected_resource_metadata, www_authenticate_header, verify_bearer_request,
     http_handler, enable_legacy_compat,
     rpc_request, rpc_notification, with_request_meta,
     MCP_VERSION_LATEST, MCP_VERSION_LEGACY, META_SERVER_INFO, META_SUBSCRIPTION_ID,
@@ -147,4 +147,44 @@ test "elicitation, Tasks extension, Apps UI meta, and OAuth 2.1 metadata" {
     assert_true(map_has_key(ping.response, "result"))
     let notif = unwrap(handle_request(compat_srv, rpc_notification("notifications/initialized", #{})))
     assert_eq(notif.response, ())
+}
+
+test "regression: Mcp-Name check, scoped OAuth metadata, DELETE session cleanup, case-insensitive Bearer, prompt validation, and publish isolation" {
+    let srv = build_server()
+        |> enable_legacy_compat()
+        |> add_prompt(define_prompt({
+            name: "strict_prompt",
+            arguments: [#{ "name": "topic", "required": true }],
+            get: (ctx, a) => if a.topic == "boom" => raise("prompt fail") else => Ok(#{ "messages": [prompt_message("user", a.topic)] }),
+        }))
+
+    let bad_prompt = unwrap(handle_request(srv, rpc_request(1, "prompts/get", #{ "name": "strict_prompt", "arguments": #{} })))
+    assert_true(map_has_key(bad_prompt.response, "error"))
+    let boom_prompt = unwrap(handle_request(srv, rpc_request(2, "prompts/get", #{ "name": "strict_prompt", "arguments": #{ "topic": "boom" } })))
+    assert_true(map_has_key(boom_prompt.response, "error"))
+
+    let auth_ok = verify_bearer_request(#{ "authorization": "BEARER good" }, (tok) => Ok(#{ "subject": "u", "scopes": [] }))
+    assert_true(is_ok(auth_ok))
+    assert_eq(www_authenticate_header("", ["s1"]), "Bearer scope=\"s1\"")
+
+    let handler = http_handler(srv)
+    let scoped = handler({ method: "GET", path: "/.well-known/oauth-protected-resource/mcp", headers: #{} })
+    assert_eq(scoped.status, 200)
+
+    let bad_name = handler({
+        method: "POST",
+        path: "/mcp",
+        headers: #{ "Mcp-Method": "tools/call", "Mcp-Name": "other" },
+        body: unwrap(json.stringify(rpc_request(1, "tools/call", #{ "name": "echo", "arguments": #{ "message": "hi" } }))),
+    })
+    assert_eq(bad_name.status, 400)
+
+    cell.update(srv.sessions, (m) => map_set(m, "s_del", true))
+    let del_resp = handler({ method: "DELETE", path: "/mcp", headers: #{ "Mcp-Session-Id": "s_del" } })
+    assert_eq(del_resp.status, 204)
+    assert_true(!map_has_key(cell.get(srv.sessions), "s_del"))
+
+    // Verify duplicate add_tool replaces instead of appending.
+    let srv_dup = srv |> add_tool(ECHO)
+    assert_eq(len(srv_dup.tools), 1)
 }

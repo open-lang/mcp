@@ -34,7 +34,8 @@ share fn http_handler(server, opts = {}) = {
         let req_path = req.path ?? mcp_path
         let headers = lower_headers(req.headers ?? #{})
 
-        if method == "GET" && req_path == "/.well-known/oauth-protected-resource" && oauth_cfg != () => {
+        let scoped_meta_path = `/.well-known/oauth-protected-resource${mcp_path}`
+        if method == "GET" && (req_path == "/.well-known/oauth-protected-resource" || req_path == scoped_meta_path) && oauth_cfg != () => {
             return http.response_with_headers(
                 200,
                 unwrap(json.stringify(protected_resource_metadata(oauth_cfg))),
@@ -43,6 +44,16 @@ share fn http_handler(server, opts = {}) = {
         }
 
         if method == "DELETE" && req_path == mcp_path => {
+            let sid = map_get(headers, HEADER_SESSION_ID)
+            if sid != () => {
+                cell.update(server.sessions, (m) => {
+                    let mut next = #{}
+                    for k in map_keys(m) {
+                        if k != sid => { next = map_set(next, k, map_get(m, k)) }
+                    }
+                    next
+                })
+            }
             return http.response(204, "")
         }
 
@@ -59,8 +70,12 @@ share fn http_handler(server, opts = {}) = {
                     scopes = map_get(info, "scopes") ?? []
                 },
                 Err(AuthError(status, detail)) => {
-                    let meta_url = if oauth_cfg != () => `${oauth_cfg.resource}/.well-known/oauth-protected-resource`
-                        else => ""
+                    let meta_url = if oauth_cfg != () => {
+                        let base = if str.ends_with(oauth_cfg.resource, "/") =>
+                            str.substring(oauth_cfg.resource, 0, str.length(oauth_cfg.resource) - 1)
+                        else => oauth_cfg.resource
+                        `${base}/.well-known/oauth-protected-resource`
+                    } else => ""
                     let hdrs = #{
                         "content-type": "application/json",
                         "www-authenticate": www_authenticate_header(meta_url, required_scopes, if status == 403 => "insufficient_scope" else => "invalid_token"),
@@ -76,12 +91,23 @@ share fn http_handler(server, opts = {}) = {
             Err(err) => return http.response_with_headers(400, encode_rpc(rpc_error((), err)), #{ "content-type": "application/json" }),
         }
 
-        // Validate optional routing header consistency when Mcp-Method is supplied.
+        // Validate optional routing header consistency when Mcp-Method / Mcp-Name are supplied.
         let hdr_method = map_get(headers, HEADER_METHOD)
         let rpc_method = to_string(map_get(msg, "method") ?? "")
         if hdr_method != () && hdr_method != rpc_method => {
             let err = InvalidRequest(`Mcp-Method header '${hdr_method}' does not match body method '${rpc_method}'`)
             return http.response_with_headers(400, encode_rpc(rpc_error(map_get(msg, "id"), err)), #{ "content-type": "application/json" })
+        }
+        let hdr_name = map_get(headers, HEADER_NAME)
+        if hdr_name != () => {
+            let msg_params = map_get(msg, "params") ?? #{}
+            let expected_name = if rpc_method == "tools/call" || rpc_method == "prompts/get" => map_get(msg_params, "name")
+                else if rpc_method == "resources/read" => map_get(msg_params, "uri")
+                else => ()
+            if expected_name != () && hdr_name != to_string(expected_name) => {
+                let err = InvalidRequest(`Mcp-Name header '${hdr_name}' does not match body target '${expected_name}'`)
+                return http.response_with_headers(400, encode_rpc(rpc_error(map_get(msg, "id"), err)), #{ "content-type": "application/json" })
+            }
         }
 
         let sid_in = map_get(headers, HEADER_SESSION_ID)

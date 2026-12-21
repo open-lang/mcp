@@ -7,7 +7,13 @@ meta fn strip_share(src) = {
 }
 
 meta fn pascal_name(name) = {
-    let parts = str.split(str.to_lower(name), "_")
+    let cleaned = str.to_lower(name)
+        |> str.replace("-", "_")
+        |> str.replace(".", "_")
+        |> str.replace("/", "_")
+        |> str.replace(":", "_")
+        |> str.replace(" ", "_")
+    let parts = str.split(cleaned, "_")
     parts
         |> filter((p) => str.length(p) > 0)
         |> map((p) => str.to_upper(str.substring(p, 0, 1)) + str.substring(p, 1, str.length(p)))
@@ -32,7 +38,18 @@ meta fn infer_field_type(expr) = {
         let t = root.target
         if t == "t_int" => "Int"
         else if t == "t_float" => "Float"
-        else if t == "t_string" || t == "t_enum" => "String"
+        else if t == "t_string" => "String"
+        else if t == "t_enum" => {
+            if len(root.args) > 0 && root.args[0].kind == "list" && len(root.args[0].items) > 0 => {
+                let items = root.args[0].items
+                let first_k = items[0].kind
+                let all_same = len(filter(items, (it) => it.kind == first_k)) == len(items)
+                if all_same && first_k == "str" => "String"
+                else if all_same && first_k == "int" => "Int"
+                else if all_same && first_k == "bool" => "Bool"
+                else => "Any"
+            } else => "Any"
+        }
         else if t == "t_bool" => "Bool"
         else if t == "t_bytes" => "Bytes"
         else if t == "t_optional" => {

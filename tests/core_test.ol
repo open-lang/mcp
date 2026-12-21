@@ -1,4 +1,4 @@
-use codec { t_string, t_int, t_list, t_default, t_record, describe }
+use codec { t_string, t_int, t_enum, t_list, t_default, t_record, describe }
 use index {
     tool, define_tool, tool_descriptor, invoke_tool,
     define_resource, define_resource_template, match_uri_template, read_resource_entry,
@@ -29,6 +29,22 @@ share let SEARCH_NOTES = {
         structured: SearchNotesOutput { matches: [args.query + ".md"], total: 1 },
         links: [resource_link("notes://intro.md", "intro.md", "text/markdown")],
     }),
+}
+
+@tool
+let HYPHEN_TOOL = {
+    name: "find-notes",
+    description: "Hyphenated tool with numeric enum and output validation",
+    input: {
+        level: t_enum([1, 2, 3]),
+    },
+    output: {
+        ok: t_string(),
+    },
+    run: (ctx, args) => {
+        if args.level == 3 => Ok(#{ "ok": 123 })
+        else => Ok(#{ "ok": `level-${args.level}` })
+    },
 }
 
 test "@tool generates structs, JSON Schema 2020-12, validates input, and packs structuredContent" {
@@ -103,4 +119,28 @@ test "resources, RFC 6570 URI templates, and prompts" {
     })
     let out = unwrap((p.get)(#{}, #{ "topic": "olang" }))
     assert_eq(out.messages[0].content.text, "Summarize olang")
+}
+
+test "regression: JSON-RPC validation, deep_to_map, @tool hyphen/enum/output, URI template suffix, and read panic containment" {
+    assert_true(is_err(parse_rpc_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":{\"code\":-32600,\"message\":\"x\"}}")))
+    assert_true(is_err(parse_rpc_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":123}")))
+    assert_true(is_err(parse_rpc_message("{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}")))
+    let deep = unwrap(parse_rpc_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"nested\":{\"a\":1}}}"))
+    assert_eq(typeof(deep.params), "Map")
+    assert_eq(typeof(deep.params.nested), "Map")
+
+    let ok_out = unwrap(invoke_tool(HYPHEN_TOOL, #{}, #{ "level": 2 }))
+    assert_eq(ok_out.structuredContent.ok, "level-2")
+    let bad_out = unwrap(invoke_tool(HYPHEN_TOOL, #{}, #{ "level": 3 }))
+    assert_eq(bad_out.isError, true)
+
+    assert_eq(match_uri_template("file:///docs/{name}.md", "file:///docs/intro.md").name, "intro")
+    assert_eq(match_uri_template("file:///docs/{name}.md", "file:///docs/intro.txt"), ())
+
+    let panicking_r = define_resource({
+        uri: "notes://boom",
+        name: "Boom",
+        read: (ctx, uri) => raise("kaboom"),
+    })
+    assert_true(is_err(read_resource_entry([panicking_r], [], #{}, "notes://boom")))
 }

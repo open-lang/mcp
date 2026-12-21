@@ -1,7 +1,7 @@
 //! MCP 2026-07-28 client with memory, stdio, and fetch-backed HTTP transports + 2025-11-25 fallback.
 
 use fetch { new_client, post, with_headers, with_body, send }
-use lib.error { McpError, TransportError, rpc_to_error }
+use lib.error { McpError, TransportError, AuthError, rpc_to_error }
 use lib.protocol_meta {
     MCP_VERSION_LATEST, MCP_VERSION_LEGACY,
     HEADER_METHOD, HEADER_NAME, HEADER_SESSION_ID,
@@ -27,9 +27,48 @@ fn make_client_state(send_fn, close_fn, opts) = {
     client_capabilities: opts.capabilities ?? #{},
 }
 
+fn parse_sse_body(body: String, expected_id, on_notification) -> Result<Any, McpError> = {
+    let normalized = str.replace(body, "\r\n", "\n")
+    let lines = str.split(normalized, "\n")
+    let mut data_lines = []
+    let matched_resp = cell(())
+    let last_resp = cell(())
+    let flush_event = (d_lines) => {
+        if len(d_lines) == 0 => return Ok(())
+        let payload = join(d_lines, "\n")
+        if str.trim(payload) == "" => return Ok(())
+        let parsed = parse_rpc_message(payload)?
+        if map_has_key(parsed, "id") => {
+            cell.set(last_resp, parsed)
+            if map_get(parsed, "id") == expected_id => { cell.set(matched_resp, parsed) }
+        } else if on_notification != () => {
+            on_notification(parsed)
+        }
+        Ok(())
+    }
+    for line in lines {
+        if str.trim(line) == "" => {
+            let _ = flush_event(data_lines)?
+            data_lines = []
+        } else if str.starts_with(line, "data:") => {
+            let raw = str.substring(line, 5, str.length(line))
+            let val = if str.starts_with(raw, " ") => str.substring(raw, 1, str.length(raw)) else => raw
+            data_lines = data_lines + [val]
+        }
+    }
+    let _ = flush_event(data_lines)?
+    Ok(if cell.get(matched_resp) != () => cell.get(matched_resp) else => cell.get(last_resp))
+}
+
 share fn connect_memory(server, opts = {}) = {
     let send_fn = (msg, hdrs, sid) => {
-        match handle_request(server, msg, { session_id: sid, on_notification: opts.on_notification }) {
+        let req_opts = {
+            session_id: sid,
+            on_notification: opts.on_notification,
+            principal: opts.principal ?? "anonymous",
+            scopes: opts.scopes ?? [],
+        }
+        match handle_request(server, msg, req_opts) {
             Ok(out) => Ok(#{ "response": out.response, "session_id": out.session_id }),
             Err(err) => Err(err),
         }
@@ -43,18 +82,34 @@ share fn connect_stdio(argv: [String], opts = {}) = {
         Err(why) => Err(TransportError(why)),
         Ok(child) => {
             let send_fn = (msg, hdrs, sid) => {
-                let _ = proc.write_line(child, encode_rpc(msg))
+                match proc.write_line(child, encode_rpc(msg)) {
+                    Err(why) => return Err(TransportError(why)),
+                    Ok(_) => {},
+                }
                 if !map_has_key(msg, "id") => return Ok(#{ "response": (), "session_id": sid })
-                match proc.read_line(child) {
-                    Err(why) => Err(TransportError(why)),
-                    Ok(line) => {
-                        let parsed = parse_rpc_message(line)?
-                        Ok(#{ "response": parsed, "session_id": sid })
-                    },
+                let expected_id = map_get(msg, "id")
+                loop {
+                    match proc.read_line(child) {
+                        Err(why) => break Err(TransportError(why)),
+                        Ok(line) => {
+                            let trimmed = str.trim(line)
+                            if trimmed != "" => {
+                                let parsed = parse_rpc_message(trimmed)?
+                                if map_has_key(parsed, "id") => {
+                                    if map_get(parsed, "id") == expected_id => {
+                                        break Ok(#{ "response": parsed, "session_id": sid })
+                                    }
+                                } else if opts.on_notification != () => {
+                                    (opts.on_notification)(parsed)
+                                }
+                            }
+                        },
+                    }
                 }
             }
             let close_fn = () => {
                 let _ = proc.close_stdin(child)
+                let _ = proc.wait(child)
             }
             Ok(make_client_state(send_fn, close_fn, opts))
         },
@@ -66,16 +121,35 @@ share fn connect_http(url: String, opts = {}) = {
     let send_fn = (msg, hdrs, sid) => {
         let mut req_headers = hdrs
         req_headers = map_set(req_headers, "content-type", "application/json")
+        req_headers = map_set(req_headers, "accept", "application/json, text/event-stream")
         if sid != () => { req_headers = map_set(req_headers, HEADER_SESSION_ID, sid) }
         let req = post(url) |> with_headers(req_headers) |> with_body(encode_rpc(msg))
         match send(fclient, req) {
             Err(err) => Err(TransportError(show(err))),
             Ok(resp) => {
                 let next_sid = map_get(resp.headers, HEADER_SESSION_ID) ?? sid
+                let body_text = to_string(resp.body)
+                if resp.status == 401 || resp.status == 403 => {
+                    match parse_rpc_message(body_text) {
+                        Ok(parsed) => return Ok(#{ "response": parsed, "session_id": next_sid }),
+                        Err(_) => return Err(AuthError(resp.status, body_text)),
+                    }
+                }
+                if resp.status >= 400 => {
+                    match parse_rpc_message(body_text) {
+                        Ok(parsed) => return Ok(#{ "response": parsed, "session_id": next_sid }),
+                        Err(_) => return Err(TransportError(`HTTP ${resp.status}: ${body_text}`)),
+                    }
+                }
                 if !map_has_key(msg, "id") || resp.status == 202 => {
                     return Ok(#{ "response": (), "session_id": next_sid })
                 }
-                let parsed = parse_rpc_message(to_string(resp.body))?
+                let ct = str.to_lower(to_string(map_get(resp.headers, "content-type") ?? ""))
+                if str.contains(ct, "text/event-stream") => {
+                    let parsed = parse_sse_body(body_text, map_get(msg, "id"), opts.on_notification)?
+                    return Ok(#{ "response": parsed, "session_id": next_sid })
+                }
+                let parsed = parse_rpc_message(body_text)?
                 Ok(#{ "response": parsed, "session_id": next_sid })
             },
         }

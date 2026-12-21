@@ -5,11 +5,16 @@ use lib.server { handle_request }
 
 share fn serve_stdio(server) = {
     let active_cancels = cell(#{})
+    let inflight = cell(0)
+    let done_ch = chan.new(1)
     let write_lock = chan.new(1)
     let emit_line = (msg) => {
+        let encoded = encode_rpc(msg)
         let _ = chan.send(write_lock, 1)
-        println(encode_rpc(msg))
-        let _ = os.flush()
+        let _ = attempt(() => {
+            println(encoded)
+            let _ = os.flush()
+        })
         let _ = chan.recv(write_lock)
     }
 
@@ -33,11 +38,14 @@ share fn serve_stdio(server) = {
                                 if req_id != () => {
                                     cell.update(active_cancels, (m) => map_set(m, to_string(req_id), tok))
                                 }
+                                cell.update(inflight, (n) => n + 1)
                                 let _t = spawn {
-                                    match handle_request(server, msg, { cancel: tok, on_notification: emit_line }) {
-                                        Ok(out) => if out.response != () => { emit_line(out.response) },
-                                        Err(err) => if req_id != () => { emit_line(rpc_error(req_id, err)) },
-                                    }
+                                    let _ = attempt(() => {
+                                        match handle_request(server, msg, { cancel: tok, on_notification: emit_line }) {
+                                            Ok(out) => if out.response != () => { emit_line(out.response) },
+                                            Err(err) => if req_id != () => { emit_line(rpc_error(req_id, err)) },
+                                        }
+                                    })
                                     if req_id != () => {
                                         cell.update(active_cancels, (m) => {
                                             let mut next = #{}
@@ -47,6 +55,8 @@ share fn serve_stdio(server) = {
                                             next
                                         })
                                     }
+                                    cell.update(inflight, (n) => n - 1)
+                                    let _ = chan.send(done_ch, 1)
                                 }
                             }
                         },
@@ -54,5 +64,9 @@ share fn serve_stdio(server) = {
                 }
             },
         }
+    }
+
+    while cell.get(inflight) > 0 {
+        let _ = chan.recv(done_ch)
     }
 }

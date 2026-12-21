@@ -4,8 +4,11 @@ use lib.protocol_meta { MCP_VERSION_LEGACY, MCP_VERSION_LATEST, META_PROTOCOL_VE
 use lib.jsonrpc { rpc_request, rpc_notification }
 use lib.server { with_compat }
 
-share fn enable_legacy_compat(server) =
-    with_compat(server, [MCP_VERSION_LEGACY])
+share fn enable_legacy_compat(server) = {
+    let cur = server.compat ?? []
+    let next = if contains(cur, MCP_VERSION_LEGACY) => cur else => cur + [MCP_VERSION_LEGACY]
+    with_compat(server, next)
+}
 
 share fn legacy_initialize_request(id, client_info, client_caps = #{}) -> Map =
     rpc_request(id, "initialize", #{

@@ -1,6 +1,6 @@
 //! Tool descriptors, codec-backed JSON Schema validation, and structuredContent packing.
 
-use codec { decode_value, to_json_schema, format_codec_error, issues_of }
+use codec { decode_value, encode_value, to_json_schema, format_codec_error, issues_of }
 use lib.error { McpError, InvalidParams, ToolFailed, format_mcp_error }
 use lib.protocol_meta { text_content }
 
@@ -45,29 +45,40 @@ fn to_plain_map(value) -> Map = {
     else => #{ "value": value }
 }
 
+fn validate_and_encode_output(tool, raw_out) -> Result<Map, String> = {
+    if tool.output_codec == () => return Ok(to_plain_map(raw_out))
+    let encoded = encode_value(tool.output_codec, raw_out)
+    match decode_value(tool.output_codec, encoded) {
+        Ok(_) => Ok(if typeof(encoded) == "Map" => encoded else => to_plain_map(encoded)),
+        Err(err) => Err(format_codec_error(err)),
+    }
+}
+
 fn pack_tool_output(tool, outcome) -> Map = {
     let ty = typeof(outcome)
-    if (ty == "Object" || ty == "Map") && map_has_key(outcome, "content") => outcome
-    else if (ty == "Object" || ty == "Map") && map_has_key(outcome, "structured") => {
-        let s_raw = outcome.structured
-        let structured = if tool.output_codec != () && map_get(tool.output_codec, "encode") != () =>
-            (map_get(tool.output_codec, "encode"))(s_raw)
-        else => to_plain_map(s_raw)
-        let extra_links = outcome.links ?? []
-        let primary_text = outcome.text ?? unwrap(json.stringify(structured))
-        #{
-            "content": [text_content(primary_text)] + extra_links,
-            "structuredContent": structured,
+    let is_obj = ty == "Object" || ty == "Map" || ty == "JsonObject"
+    if is_obj && map_has_key(outcome, "content") => outcome
+    else if is_obj && map_has_key(outcome, "structured") => {
+        match validate_and_encode_output(tool, outcome.structured) {
+            Err(why) => #{ "content": [text_content(`tool output validation failed: ${why}`)], "isError": true },
+            Ok(structured) => {
+                let extra_links = outcome.links ?? []
+                let primary_text = outcome.text ?? unwrap(json.stringify(structured))
+                #{
+                    "content": [text_content(primary_text)] + extra_links,
+                    "structuredContent": structured,
+                }
+            },
         }
     }
     else if ty == "String" => #{ "content": [text_content(outcome)] }
     else => {
-        let structured = if tool.output_codec != () && map_get(tool.output_codec, "encode") != () =>
-            (map_get(tool.output_codec, "encode"))(outcome)
-        else => to_plain_map(outcome)
-        #{
-            "content": [text_content(unwrap(json.stringify(structured)))],
-            "structuredContent": structured,
+        match validate_and_encode_output(tool, outcome) {
+            Err(why) => #{ "content": [text_content(`tool output validation failed: ${why}`)], "isError": true },
+            Ok(structured) => #{
+                "content": [text_content(unwrap(json.stringify(structured)))],
+                "structuredContent": structured,
+            },
         }
     }
 }

@@ -31,13 +31,14 @@ share fn new_broker() = {
     let seq = cell(0)
     let subs = cell(#{})
     {
-        subscribe: (filter: Map, sink) -> String => {
+        subscribe: (filter: Map, sink, ack_sink = ()) -> String => {
             let n = cell.get(seq) + 1
             cell.set(seq, n)
             let sub_id = `sub_${n}`
             let norm = normalize_subscription_filter(filter)
             cell.update(subs, (m) => map_set(m, sub_id, { filter: norm, sink }))
-            sink(subscription_ack(sub_id, norm))
+            let target_ack = if ack_sink != () => ack_sink else => sink
+            target_ack(subscription_ack(sub_id, norm))
             sub_id
         },
         unsubscribe: (sub_id: String) => {

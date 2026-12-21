@@ -4,10 +4,17 @@ use lib.error { McpError, ParseError, InvalidRequest, error_to_rpc }
 
 share let JSONRPC_VERSION = "2.0"
 
+share fn deep_to_map(value) = {
+    let ty = typeof(value)
+    if ty == "Map" || ty == "Object" || ty == "JsonObject" =>
+        fold(map_keys(value), #{}, (acc, k) => map_set(acc, k, deep_to_map(map_get(value, k))))
+    else if ty == "List" => map(value, deep_to_map)
+    else => value
+}
+
 fn as_map(value) -> Map | () = {
     let ty = typeof(value)
-    if ty == "Map" => value
-    else if ty == "Object" || ty == "JsonObject" => fold(map_keys(value), #{}, (acc, k) => map_set(acc, k, map_get(value, k)))
+    if ty == "Map" || ty == "Object" || ty == "JsonObject" => deep_to_map(value)
     else => ()
 }
 
@@ -29,6 +36,27 @@ share fn parse_rpc_message(text: String) -> Result<Map, McpError> = {
     let has_error = map_has_key(obj, "error")
     if !has_method && !has_result && !has_error => {
         return Err(InvalidRequest("message must include method, result, or error"))
+    }
+    if has_result && has_error => {
+        return Err(InvalidRequest("JSON-RPC response must not include both result and error"))
+    }
+    if has_method => {
+        let m = map_get(obj, "method")
+        if typeof(m) != "String" || m == "" => {
+            return Err(InvalidRequest("JSON-RPC method must be a non-empty string"))
+        }
+    }
+    if map_has_key(obj, "params") => {
+        let p = map_get(obj, "params")
+        if p != () && typeof(p) != "Map" && typeof(p) != "List" => {
+            return Err(InvalidRequest("JSON-RPC params must be an object or array"))
+        }
+    }
+    if map_has_key(obj, "id") => {
+        let id_val = map_get(obj, "id")
+        if id_val != () && typeof(id_val) != "String" && typeof(id_val) != "Int" && typeof(id_val) != "Float" => {
+            return Err(InvalidRequest("JSON-RPC id must be a string, number, or null"))
+        }
     }
     Ok(obj)
 }

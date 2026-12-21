@@ -14,19 +14,22 @@ share fn protected_resource_metadata(cfg) -> Map = {
 }
 
 share fn www_authenticate_header(resource_meta_url: String, required_scopes: [String] = [], error_code: String = "") -> String = {
-    let mut parts = [`resource_metadata="${resource_meta_url}"`]
+    let mut parts = []
+    if resource_meta_url != "" => {
+        parts = parts + [`resource_metadata="${resource_meta_url}"`]
+    }
     if len(required_scopes) > 0 => {
         parts = parts + [`scope="${join(required_scopes, " ")}"`]
     }
     if error_code != "" => {
         parts = parts + [`error="${error_code}"`]
     }
-    "Bearer " + join(parts, ", ")
+    if len(parts) == 0 => "Bearer" else => "Bearer " + join(parts, ", ")
 }
 
 share fn verify_bearer_request(headers: Map, verifier_fn, required_scopes: [String] = []) -> Result<Map, McpError> = {
     let raw_auth = to_string(map_get(headers, "authorization") ?? "")
-    if !str.starts_with(raw_auth, "Bearer ") && !str.starts_with(raw_auth, "bearer ") => {
+    if !str.starts_with(str.to_lower(raw_auth), "bearer ") => {
         return Err(AuthError(401, "missing bearer token"))
     }
     let token = str.trim(str.substring(raw_auth, 7, str.length(raw_auth)))

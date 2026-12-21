@@ -3,10 +3,10 @@ use fetch { new_client, mock_transport, recording_transport, ok_response }
 use index {
     tool, define_tool, define_resource, define_prompt, prompt_message,
     new_server, add_tool, add_resource, add_prompt, enable_legacy_compat,
-    http_handler, connect_memory, connect_http,
+    http_handler, connect_memory, connect_stdio, connect_http,
     discover, list_tools, call_tool, list_resources, read_resource,
     list_prompts, get_prompt, listen, close_client,
-    rpc_result, MCP_VERSION_LEGACY,
+    rpc_result, MCP_VERSION_LEGACY, AuthError, TransportError,
 }
 
 @tool
@@ -83,4 +83,52 @@ test "client automatically falls back to 2025-11-25 initialize on legacy servers
     assert_true(contains(cell.get(seen_methods), "initialize"))
     assert_true(contains(cell.get(seen_methods), "notifications/initialized"))
     assert_eq(unwrap(call_tool(c, "upper", #{ "text": "ok" })).structuredContent.result, "OK")
+}
+
+test "regression: connect_http handles SSE notifications, 401 AuthError, 500 TransportError, and connect_stdio skips notifications" {
+    let notifs = cell([])
+    let nl = "\n"
+    let sse_body = "event: message" + nl
+        + "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}" + nl + nl
+        + "event: message" + nl
+        + "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersions\":[\"2026-07-28\"],\"serverInfo\":{\"name\":\"sse\",\"version\":\"1.0\"},\"capabilities\":{}}}" + nl + nl
+    let sse_client = connect_http("https://sse.example.com/mcp", {
+        http_client: new_client({
+            transport: mock_transport((req) => {
+                assert_true(str.contains(req.headers["accept"], "text/event-stream"))
+                Ok(ok_response(200, sse_body, #{ "content-type": "text/event-stream" }))
+            }),
+        }),
+        on_notification: (n) => cell.update(notifs, (xs) => xs + [n]),
+    })
+    let info = unwrap(discover(sse_client))
+    assert_eq(info.serverInfo.name, "sse")
+    assert_eq(len(cell.get(notifs)), 1)
+    assert_eq(cell.get(notifs)[0].method, "notifications/progress")
+
+    let auth_client = connect_http("https://auth.example.com/mcp", {
+        http_client: new_client({ transport: mock_transport((req) => Ok(ok_response(401, "nope"))) }),
+    })
+    match discover(auth_client) {
+        Err(AuthError(code, _)) => assert_eq(code, 401),
+        _ => assert_true(false),
+    }
+
+    let err_client = connect_http("https://err.example.com/mcp", {
+        http_client: new_client({ transport: mock_transport((req) => Ok(ok_response(500, "down"))) }),
+    })
+    match discover(err_client) {
+        Err(TransportError(_)) => assert_true(true),
+        _ => assert_true(false),
+    }
+
+    let stdio_notifs = cell([])
+    let script = "IFS= read -r _line; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"hi\"}}'; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersions\":[\"2026-07-28\"],\"serverInfo\":{\"name\":\"sub\",\"version\":\"1.0\"},\"capabilities\":{}}}'"
+    let sc = unwrap(connect_stdio(["sh", "-c", script], {
+        on_notification: (n) => cell.update(stdio_notifs, (xs) => xs + [n]),
+    }))
+    let sub_info = unwrap(discover(sc))
+    assert_eq(sub_info.serverInfo.name, "sub")
+    assert_eq(len(cell.get(stdio_notifs)), 1)
+    close_client(sc)
 }
