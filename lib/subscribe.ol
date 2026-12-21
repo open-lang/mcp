@@ -1,69 +1,61 @@
-//! MCP 2026-07-28 subscriptions/listen filter model and change notification broker.
+//! `subscriptions/listen`: what a client opts in to, and the broker that delivers it.
 
 use lib.protocol_meta { META_SUBSCRIPTION_ID }
 use lib.jsonrpc { rpc_notification }
 
-share fn normalize_subscription_filter(params: Map) -> Map = #{
-    "toolsListChanged": map_get(params, "toolsListChanged") ?? false,
-    "promptsListChanged": map_get(params, "promptsListChanged") ?? false,
-    "resourcesListChanged": map_get(params, "resourcesListChanged") ?? false,
-    "resourceSubscriptions": map_get(params, "resourceSubscriptions") ?? [],
+let CHANGE_KINDS = ["toolsListChanged", "promptsListChanged", "resourcesListChanged"]
+
+/// The parts of a filter that ask for something.
+share fn normalize_subscription_filter(filter: Map) -> Map = {
+    let mut out = #{}
+    for kind in CHANGE_KINDS {
+        if map_get(filter, kind) == true => { out = map_set(out, kind, true) }
+    }
+    let uris = map_get(filter, "resourceSubscriptions") ?? []
+    if typeof(uris) == "List" && len(uris) > 0 => map_set(out, "resourceSubscriptions", uris) else => out
 }
 
-share fn subscription_ack(subscription_id: String, filter: Map) -> Map =
+share fn subscription_ack(subscription_id, filter: Map) -> Map =
     rpc_notification("notifications/subscriptions/acknowledged", #{
         "_meta": map_set(#{}, META_SUBSCRIPTION_ID, subscription_id),
-        "filter": filter,
+        "notifications": filter,
     })
 
-fn event_matches_filter(filter: Map, method: String, params: Map) -> Bool = {
-    if method == "notifications/tools/list_changed" => filter.toolsListChanged ?? false
-    else if method == "notifications/prompts/list_changed" => filter.promptsListChanged ?? false
-    else if method == "notifications/resources/list_changed" => filter.resourcesListChanged ?? false
-    else if method == "notifications/resources/updated" => {
-        let uri = map_get(params, "uri") ?? ""
-        contains(filter.resourceSubscriptions ?? [], uri)
-    }
+fn event_matches_filter(filter: Map, method: String, params: Map) -> Bool =
+    if method == "notifications/tools/list_changed" => map_get(filter, "toolsListChanged") ?? false
+    else if method == "notifications/prompts/list_changed" => map_get(filter, "promptsListChanged") ?? false
+    else if method == "notifications/resources/list_changed" => map_get(filter, "resourcesListChanged") ?? false
+    else if method == "notifications/resources/updated" =>
+        contains(map_get(filter, "resourceSubscriptions") ?? [], map_get(params, "uri") ?? "")
     else => false
-}
 
+/// Holds who listens to what. Give it to `new_server` as `broker`, and call
+/// `(broker.publish)(method, params)` from any thread when something changes.
+///
+/// `subscribe` answers a key for `unsubscribe`. The subscription id on the wire
+/// is the client's request id, which two clients can share, so it is not the
+/// key. A sink runs on the thread that publishes, so it cannot use a cell: send
+/// on a channel instead.
 share fn new_broker() = {
-    let seq = cell(0)
-    let subs = cell(#{})
+    let subs = shared.new(#{})
     {
-        subscribe: (filter: Map, sink, ack_sink = ()) -> String => {
-            let n = cell.get(seq) + 1
-            cell.set(seq, n)
-            let sub_id = `sub_${n}`
-            let norm = normalize_subscription_filter(filter)
-            cell.update(subs, (m) => map_set(m, sub_id, { filter: norm, sink }))
-            let target_ack = if ack_sink != () => ack_sink else => sink
-            target_ack(subscription_ack(sub_id, norm))
-            sub_id
+        subscribe: (request_id, filter: Map, sink) -> String => {
+            let key = crypto.random_hex(8)
+            let entry = { id: request_id, filter: normalize_subscription_filter(filter), sink }
+            shared.swap(subs, (m) => map_set(m, key, entry))
+            key
         },
-        unsubscribe: (sub_id: String) => {
-            cell.update(subs, (m) => {
-                let mut next = #{}
-                for k in map_keys(m) {
-                    if k != sub_id => { next = map_set(next, k, map_get(m, k)) }
-                }
-                next
-            })
-        },
+        unsubscribe: (key: String) => { shared.swap(subs, (m) => map_remove(m, key)); () },
         publish: (method: String, params = #{}) -> Int => {
-            let current = cell.get(subs)
-            let mut delivered = 0
-            for sub_id in map_keys(current) {
-                let entry = map_get(current, sub_id)
-                if event_matches_filter(entry.filter, method, params) => {
-                    let existing_meta = map_get(params, "_meta") ?? #{}
-                    let tagged_params = map_set(params, "_meta", map_set(existing_meta, META_SUBSCRIPTION_ID, sub_id))
-                    (entry.sink)(rpc_notification(method, tagged_params))
-                    delivered = delivered + 1
-                }
+            let current = shared.get(subs)
+            let listeners = map(map_keys(current), (k) => map_get(current, k))
+                |> filter((entry) => event_matches_filter(entry.filter, method, params))
+            for entry in listeners {
+                let tagged = map_set(map_get(params, "_meta") ?? #{}, META_SUBSCRIPTION_ID, entry.id)
+                (entry.sink)(rpc_notification(method, map_set(params, "_meta", tagged)))
             }
-            delivered
+            len(listeners)
         },
-        count: () -> Int => len(map_keys(cell.get(subs))),
+        count: () -> Int => len(map_keys(shared.get(subs))),
     }
 }

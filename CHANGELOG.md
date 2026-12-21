@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0
+
+The first release.
+
+- Servers and clients for the 2026-07-28 revision of the protocol, over stdio, HTTP and in memory.
+- Tools with checked arguments and results. `@tool` writes a struct for each.
+- Resources, resource templates and prompts.
+- Input from the person in the middle of a call.
+- The tasks and apps extensions.
+- Subscriptions to changed lists and resources.
+- Bearer tokens with protected resource metadata, and signed handles.
+- Clients of the 2025-11-25 revision, when a server allows them, and fallback to it in the client.

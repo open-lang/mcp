@@ -1,22 +1,14 @@
 # mcp
 
-Model Context Protocol (`2026-07-28` native + `2025-11-25` dual-era compat) server and client library for [olang](https://github.com/open-lang/olang), powered by `codec` and `fetch`.
-
-## Highlights (`2026-07-28`)
-
-- **Stateless core:** No required handshake or session IDs; mandatory `server/discover` with cache hints (`ttlMs`, `cacheScope`).
-- **Per-request `_meta`:** `io.modelcontextprotocol/protocolVersion`, `clientCapabilities`, `clientInfo`, `serverInfo`, with `-32022` (`UnsupportedProtocolVersionError`) negotiation.
-- **Header-based routing:** `Mcp-Method` and `Mcp-Name` on stateless Streamable HTTP `POST /mcp` (no batching).
-- **Subscriptions:** `subscriptions/listen` with `notifications/subscriptions/acknowledged` and `io.modelcontextprotocol/subscriptionId`.
-- **Rich primitives:** `@tool` macro with `codec`-backed JSON Schema 2020-12 `inputSchema`/`outputSchema`, `structuredContent`, `icons`, `annotations`, `resource_link`, Form/URL elicitation, and RFC 6570 URI templates.
-- **Extensions & Auth:** Formal Extensions registry (optional `tasks` and `apps` extensions), SEP-2567 HMAC-signed stateless handles, and OAuth 2.1 Protected Resource Metadata (RFC 9728 / RFC 8707).
-- **Dual-era interop:** Optional `2025-11-25` server bridge and automatic client fallback from `server/discover` to `initialize` + `Mcp-Session-Id`.
-
-## Quick start
+Servers and clients for the
+[Model Context Protocol](https://modelcontextprotocol.io) in
+[olang](https://github.com/open-lang/olang). It speaks the 2026-07-28 revision of
+the protocol, over stdio and HTTP. A server can also accept clients of the
+2025-11-25 revision, and a client falls back to it by itself.
 
 ```olang
-use codec { t_string, t_int, t_list, t_default, t_record, describe }
-use mcp { tool, define_tool, new_server, add_tool, connect_memory, discover, call_tool }
+use codec { t_string, t_int, t_list, t_default, describe }
+use mcp { tool, new_server, add_tool, connect_memory, call_tool }
 
 @tool
 let SEARCH_NOTES = {
@@ -31,21 +23,75 @@ let SEARCH_NOTES = {
 }
 
 let server = new_server({ name: "notes", version: "0.1.0" }) |> add_tool(SEARCH_NOTES)
+
 let client = connect_memory(server)
-let info = unwrap(discover(client))
 let result = unwrap(call_tool(client, "search_notes", #{ "query": "intro" }))
+println(result.structuredContent.matches[0])   // intro.md
 ```
+
+`serve_stdio(server)` answers a client that started the program, and
+`serve_http(server, { port: 8080 })` answers over HTTP. `connect_stdio` and
+`connect_http` are the other side of each.
+
+## Install
+
+```bash
+otc add open-lang/mcp
+otc add open-lang/codec
+```
+
+It needs olang 1.1.3 or newer. It depends on
+[codec](https://github.com/open-lang/codec) for the shapes of arguments and
+results, and on [fetch](https://github.com/open-lang/fetch) for HTTP.
+
+## What it has
+
+| module | does |
+|---|---|
+| `lib/tool.ol`, `lib/macro.ol` | tools with checked arguments and results, and `@tool`, which writes a struct for each |
+| `lib/resource.ol`, `lib/prompt.ol` | resources, resource templates and prompts |
+| `lib/elicit.ol` | asking the person for input in the middle of a call |
+| `lib/extension.ol` | the tasks extension for long work, the apps extension, and your own |
+| `lib/subscribe.ol` | telling clients that a list or a resource changed |
+| `lib/server.ol` | the server, its middleware and its policy hooks |
+| `lib/stdio.ol`, `lib/http_transport.ol` | the two transports |
+| `lib/client.ol` | the client, over stdio, HTTP or in memory |
+| `lib/compat.ol` | the 2025-11-25 revision |
+| `lib/auth.ol`, `lib/handle.ol` | bearer tokens with protected resource metadata, and signed handles |
+
+A tool runs on a thread of its own, so it cannot use a `cell` made outside it.
+Keep state that tools change in `shared.new` or in a database.
+
+Over HTTP the server refuses requests whose `Origin` is another site. Name the
+sites you allow in `allowed_origins`.
+
+## Status
+
+Version 0.1. The API can change before 1.0. The tests run this library's client
+against its own server, over stdio and HTTP. They have not run against another
+implementation yet, and that is first on the [roadmap](docs/roadmap.md).
+
+Not there yet:
+
+- Over HTTP a subscription answers its acknowledgement and ends, because olang's `http.serve` sends whole responses. Over stdio it stays open.
+- A server answers a list whole, without pages. The client does follow pages.
+- `completion/complete`, sampling and roots.
+- A resource template has one `{name}` in each part of its path. The other forms of RFC 6570 are not read.
+- 2025-11-25 is the only older revision. Its `resources/subscribe` is not served.
+
+`@tool` does not work yet in a program packaged with `olang build --app`: olang
+1.1.3 does not find imported macros in the binary, and the program stops when
+it starts. Use `define_tool` there.
 
 ## Development
 
 ```bash
 otc install
-olang check .
-olang test
-olang examples/notes_server.ol
 tools/verify.sh
 ```
 
+The second command checks the types, runs the tests and runs the example.
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

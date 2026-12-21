@@ -1,10 +1,18 @@
-//! Stateless Streamable HTTP transport for MCP 2026-07-28 (+ optional 2025-11-25 session header).
+//! The Streamable HTTP transport. `http.serve` sends a response when it is whole,
+//! so progress arrives with the answer, and a `subscriptions/listen` stream is
+//! acknowledged and closed at once.
 
-use lib.error { InvalidRequest, AuthError }
-use lib.protocol_meta { HEADER_METHOD, HEADER_NAME, HEADER_SESSION_ID }
+use lib.error {
+    McpError, InvalidRequest, AuthError, HeaderMismatch,
+    RPC_METHOD_NOT_FOUND, RPC_HEADER_MISMATCH, RPC_MISSING_CLIENT_CAPABILITY, RPC_UNSUPPORTED_PROTOCOL_VERSION,
+}
+use lib.protocol_meta {
+    HEADER_PROTOCOL_VERSION, HEADER_METHOD, HEADER_NAME, HEADER_SESSION_ID, META_PROTOCOL_VERSION,
+    decode_header_value, routing_name, param_header_specs, param_header_value,
+}
 use lib.jsonrpc { parse_rpc_message, rpc_error, encode_rpc }
 use lib.auth { protected_resource_metadata, www_authenticate_header, verify_bearer_request }
-use lib.server { handle_request }
+use lib.server { handle_request, is_legacy_request, check_request_meta }
 
 fn lower_headers(headers) -> Map = {
     let mut out = #{}
@@ -23,11 +31,64 @@ fn format_sse_events(notifications: [Map], final_response) -> String = {
     join(chunks, "")
 }
 
+fn json_response(status: Int, value) =
+    http.response_with_headers(status, encode_rpc(value), #{ "content-type": "application/json" })
+
+fn mismatch(detail: String) = Err(HeaderMismatch(detail))
+
+fn same_value(kind, sent: String, wanted: String) -> Bool =
+    sent == wanted || (kind == "integer" && is_ok(str.parse_float(sent)) && str.parse_float(sent) == str.parse_float(wanted))
+
+// A proxy may route on the headers and the server acts on the body, so the two
+// have to say the same.
+fn check_headers(server, headers: Map, msg: Map) -> Result<(), McpError> = {
+    let method = to_string(map_get(msg, "method"))
+    let params = map_get(msg, "params") ?? #{}
+    let version = map_get(map_get(params, "_meta") ?? #{}, META_PROTOCOL_VERSION)
+    let sent_version = map_get(headers, HEADER_PROTOCOL_VERSION)
+    if sent_version == () => return mismatch("MCP-Protocol-Version is missing")
+    if version != () && sent_version != version => return mismatch(`MCP-Protocol-Version is ${sent_version} and the body has ${version}`)
+    let sent_method = map_get(headers, HEADER_METHOD)
+    if sent_method != method => return mismatch(`Mcp-Method is ${sent_method ?? "missing"} and the body has ${method}`)
+
+    let mut wanted = []
+    let name = routing_name(method, params)
+    if name != () => { wanted = [(HEADER_NAME, "string", name)] }
+    if method == "tools/call" => {
+        for tool in filter(server.tools, (t) => t.name == name) {
+            for spec in unwrap_or(param_header_specs(tool.inputSchema), []) {
+                wanted = wanted + [(spec.header, spec.kind, param_header_value(spec, map_get(params, "arguments") ?? #{}))]
+            }
+        }
+    }
+    for (header, kind, value) in wanted {
+        let raw = map_get(headers, header)
+        if raw == () && value != () => return mismatch(`${header} is missing`)
+        if raw != () => match decode_header_value(raw) {
+            Err(why) => return mismatch(`${header}: ${why}`),
+            Ok(sent) => if value == () || !same_value(kind, sent, value) => return mismatch(`${header} is ${sent} and the body has ${value ?? "no value"}`),
+        }
+    }
+    Ok(())
+}
+
+fn error_status(response) -> Int = {
+    let code = map_get(map_get(response, "error") ?? #{}, "code")
+    if code == RPC_METHOD_NOT_FOUND => 404
+    else if contains([RPC_HEADER_MISMATCH, RPC_MISSING_CLIENT_CAPABILITY, RPC_UNSUPPORTED_PROTOCOL_VERSION], code) => 400
+    else => 200
+}
+
+/// The handler for `http.serve`. Options: `path`, `verify_bearer`,
+/// `required_scopes`, `oauth`, and `allowed_origins`, the web pages that may
+/// call this server. A browser names the page it is on; other clients do not.
 share fn http_handler(server, opts = {}) = {
     let mcp_path = opts.path ?? "/mcp"
     let oauth_cfg = opts.oauth ?? server.oauth
     let verifier = opts.verify_bearer ?? ()
     let required_scopes = opts.required_scopes ?? []
+    let allowed_origins = opts.allowed_origins ?? []
+    let legacy_on = len(server.compat ?? []) > 0
 
     (req) => {
         let method = str.to_upper(req.method ?? "GET")
@@ -43,23 +104,12 @@ share fn http_handler(server, opts = {}) = {
             )
         }
 
-        if method == "DELETE" && req_path == mcp_path => {
-            let sid = map_get(headers, HEADER_SESSION_ID)
-            if sid != () => {
-                cell.update(server.sessions, (m) => {
-                    let mut next = #{}
-                    for k in map_keys(m) {
-                        if k != sid => { next = map_set(next, k, map_get(m, k)) }
-                    }
-                    next
-                })
-            }
-            return http.response(204, "")
-        }
-
-        if method != "POST" || req_path != mcp_path => {
-            return http.response(404, "not found")
-        }
+        if req_path != mcp_path => return http.response(404, "not found")
+        let origin = map_get(headers, "origin")
+        if origin != () && !contains(allowed_origins, origin) => return http.response(403, "this origin is not allowed")
+        // A legacy client ends its session this way. Nothing is kept for one.
+        if method == "DELETE" && legacy_on => return http.response(204, "")
+        if method != "POST" => return http.response_with_headers(405, "method not allowed", #{ "allow": "POST" })
 
         let mut principal = "anonymous"
         let mut scopes = []
@@ -88,52 +138,44 @@ share fn http_handler(server, opts = {}) = {
 
         let msg = match parse_rpc_message(to_string(req.body ?? "")) {
             Ok(parsed) => parsed,
-            Err(err) => return http.response_with_headers(400, encode_rpc(rpc_error((), err)), #{ "content-type": "application/json" }),
+            Err(err) => return json_response(400, rpc_error((), err)),
         }
-
-        // Validate optional routing header consistency when Mcp-Method / Mcp-Name are supplied.
-        let hdr_method = map_get(headers, HEADER_METHOD)
-        let rpc_method = to_string(map_get(msg, "method") ?? "")
-        if hdr_method != () && hdr_method != rpc_method => {
-            let err = InvalidRequest(`Mcp-Method header '${hdr_method}' does not match body method '${rpc_method}'`)
-            return http.response_with_headers(400, encode_rpc(rpc_error(map_get(msg, "id"), err)), #{ "content-type": "application/json" })
-        }
-        let hdr_name = map_get(headers, HEADER_NAME)
-        if hdr_name != () => {
-            let msg_params = map_get(msg, "params") ?? #{}
-            let expected_name = if rpc_method == "tools/call" || rpc_method == "prompts/get" => map_get(msg_params, "name")
-                else if rpc_method == "resources/read" => map_get(msg_params, "uri")
-                else => ()
-            if expected_name != () && hdr_name != to_string(expected_name) => {
-                let err = InvalidRequest(`Mcp-Name header '${hdr_name}' does not match body target '${expected_name}'`)
-                return http.response_with_headers(400, encode_rpc(rpc_error(map_get(msg, "id"), err)), #{ "content-type": "application/json" })
+        if !map_has_key(msg, "method") => return json_response(400, rpc_error((), InvalidRequest("the body has to be a request or a notification")))
+        let req_id = map_get(msg, "id")
+        let legacy = is_legacy_request(server, msg)
+        if req_id != () && !legacy => {
+            match check_request_meta(server, msg) {
+                Err(err) => return json_response(400, rpc_error(req_id, err)),
+                Ok(_) => {},
+            }
+            match check_headers(server, headers, msg) {
+                Err(err) => return json_response(400, rpc_error(req_id, err)),
+                Ok(_) => {},
             }
         }
 
-        let sid_in = map_get(headers, HEADER_SESSION_ID)
-        let outcome = match handle_request(server, msg, { principal, scopes, session_id: sid_in }) {
+        let session_id = if legacy => map_get(headers, HEADER_SESSION_ID) else => ()
+        let outcome = match handle_request(server, msg, { principal, scopes, session_id }) {
             Ok(out) => out,
-            Err(err) => return http.response_with_headers(500, encode_rpc(rpc_error(map_get(msg, "id"), err)), #{ "content-type": "application/json" }),
+            Err(err) => return json_response(500, rpc_error(req_id, err)),
         }
+        if outcome.response == () => return http.response(202, "")
 
-        if outcome.response == () && len(outcome.notifications) == 0 => {
-            return http.response(202, "")
-        }
-
-        let mut resp_headers = #{}
-        if outcome.session_id != () => { resp_headers = map_set(resp_headers, HEADER_SESSION_ID, outcome.session_id) }
+        let mut resp_headers = #{ "content-type": "application/json" }
+        if legacy && outcome.session_id != () => { resp_headers = map_set(resp_headers, HEADER_SESSION_ID, outcome.session_id) }
         if len(outcome.notifications) > 0 => {
-            resp_headers = map_set(resp_headers, "content-type", "text/event-stream")
-            http.response_with_headers(200, format_sse_events(outcome.notifications, outcome.response), resp_headers)
-        } else => {
-            resp_headers = map_set(resp_headers, "content-type", "application/json")
-            http.response_with_headers(200, encode_rpc(outcome.response), resp_headers)
+            resp_headers = map_merge(resp_headers, #{ "content-type": "text/event-stream", "x-accel-buffering": "no" })
+            return http.response_with_headers(200, format_sse_events(outcome.notifications, outcome.response), resp_headers)
         }
+        let status = if legacy => 200 else => error_status(outcome.response)
+        http.response_with_headers(status, encode_rpc(outcome.response), resp_headers)
     }
 }
 
+/// Serves on `opts.port`, on this machine only unless `opts.serve` has a `bind`.
+/// `opts.serve` goes to `http.serve` as it is.
 share fn serve_http(server, opts = {}) = {
     let port = opts.port ?? 8080
     let handler = http_handler(server, opts)
-    http.serve(port, handler)
+    http.serve(port, handler, opts.serve ?? {})
 }

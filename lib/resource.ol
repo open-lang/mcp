@@ -1,6 +1,7 @@
-//! Static resources and RFC 6570 URI templates with icons and metadata.
+//! Resources, and templates whose `{name}` stands for one path segment.
 
 use lib.error { McpError, ResourceNotFound, ProtocolError, RPC_INTERNAL_ERROR }
+use lib.jsonrpc { deep_to_map }
 
 share fn define_resource(spec) = {
     uri: spec.uri,
@@ -9,6 +10,7 @@ share fn define_resource(spec) = {
     description: spec.description ?? "",
     mimeType: spec.mimeType ?? "text/plain",
     icons: spec.icons ?? [],
+    meta: spec.meta ?? (),
     read: spec.read,
 }
 
@@ -21,6 +23,7 @@ share fn resource_descriptor(res) -> Map = {
     if res.title != () => { out = map_set(out, "title", res.title) }
     if res.description != "" => { out = map_set(out, "description", res.description) }
     if len(res.icons) > 0 => { out = map_set(out, "icons", res.icons) }
+    if res.meta != () => { out = map_set(out, "_meta", res.meta) }
     out
 }
 
@@ -31,6 +34,7 @@ share fn define_resource_template(template_uri: String, spec) = {
     description: spec.description ?? "",
     mimeType: spec.mimeType ?? "text/plain",
     icons: spec.icons ?? [],
+    meta: spec.meta ?? (),
     read: spec.read,
 }
 
@@ -43,6 +47,7 @@ share fn template_descriptor(tmpl) -> Map = {
     if tmpl.title != () => { out = map_set(out, "title", tmpl.title) }
     if tmpl.description != "" => { out = map_set(out, "description", tmpl.description) }
     if len(tmpl.icons) > 0 => { out = map_set(out, "icons", tmpl.icons) }
+    if tmpl.meta != () => { out = map_set(out, "_meta", tmpl.meta) }
     out
 }
 
@@ -74,37 +79,33 @@ share fn match_uri_template(template_uri: String, candidate_uri: String) -> Map 
     params
 }
 
+// Text becomes one text item, bytes one base64 item, and a map or a list of
+// maps goes out as written, unless it says it is another kind of result.
+fn pack_contents(entry, uri: String, content) -> Map = {
+    if contains(["Map", "Object", "JsonObject"], typeof(content)) && map_has_key(content, "resultType") => return deep_to_map(content)
+    if typeof(content) == "List" => return #{ "contents": content }
+    let base = #{ "uri": uri, "mimeType": entry.mimeType }
+    let item = if typeof(content) == "String" => map_set(base, "text", content)
+        else if typeof(content) == "Bytes" => map_set(base, "blob", base64.encode(content))
+        else => content
+    #{ "contents": [if entry.meta != () && !map_has_key(item, "_meta") => map_set(deep_to_map(item), "_meta", entry.meta) else => item] }
+}
+
+fn read_with(entry, uri: String, read_fn) -> Result<Map, McpError> =
+    match attempt(read_fn) {
+        Ok(Ok(content)) => Ok(pack_contents(entry, uri, content)),
+        Ok(Err(err)) => Err(if typeof(err) == "McpError" => err else => ProtocolError(RPC_INTERNAL_ERROR, to_string(err))),
+        Ok(other) => Ok(pack_contents(entry, uri, other)),
+        Err(raised) => Err(ProtocolError(RPC_INTERNAL_ERROR, to_string(raised))),
+    }
+
 share fn read_resource_entry(resources: [Any], templates: [Any], ctx, uri: String) -> Result<Map, McpError> = {
     for r in resources {
-        if r.uri == uri => {
-            let read_res = match attempt(() => (r.read)(ctx, uri)) {
-                Ok(inner) => inner,
-                Err(raised) => return Err(ProtocolError(RPC_INTERNAL_ERROR, to_string(raised))),
-            }
-            let content = read_res?
-            let item = if typeof(content) == "String" => #{
-                "uri": uri,
-                "mimeType": r.mimeType,
-                "text": content,
-            } else => content
-            return Ok(#{ "contents": [item] })
-        }
+        if r.uri == uri => return read_with(r, uri, () => (r.read)(ctx, uri))
     }
     for tmpl in templates {
         let matched = match_uri_template(tmpl.uriTemplate, uri)
-        if matched != () => {
-            let read_res = match attempt(() => (tmpl.read)(ctx, uri, matched)) {
-                Ok(inner) => inner,
-                Err(raised) => return Err(ProtocolError(RPC_INTERNAL_ERROR, to_string(raised))),
-            }
-            let content = read_res?
-            let item = if typeof(content) == "String" => #{
-                "uri": uri,
-                "mimeType": tmpl.mimeType,
-                "text": content,
-            } else => content
-            return Ok(#{ "contents": [item] })
-        }
+        if matched != () => return read_with(tmpl, uri, () => (tmpl.read)(ctx, uri, matched))
     }
     Err(ResourceNotFound(uri))
 }

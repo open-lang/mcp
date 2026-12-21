@@ -1,72 +1,83 @@
-//! Line-delimited JSON-RPC 2.0 stdio transport (logs strictly to stderr).
+//! The stdio transport: one JSON-RPC message per line. Standard output carries
+//! the protocol only, so a tool that logs has to write to standard error.
 
 use lib.jsonrpc { parse_rpc_message, rpc_error, encode_rpc }
 use lib.server { handle_request }
 
-share fn serve_stdio(server) = {
-    let active_cancels = cell(#{})
-    let inflight = cell(0)
-    let done_ch = chan.new(1)
-    let write_lock = chan.new(1)
-    let emit_line = (msg) => {
-        let encoded = encode_rpc(msg)
-        let _ = chan.send(write_lock, 1)
-        let _ = attempt(() => {
-            println(encoded)
-            let _ = os.flush()
-        })
-        let _ = chan.recv(write_lock)
-    }
-
+fn read_lines(events) = {
     loop {
         match os.read_line() {
+            Ok(line) => { let _ = chan.send(events, { kind: "line", line }) },
             Err(_) => break,
-            Ok(line) => {
-                let trimmed = str.trim(line)
-                if trimmed != "" => {
-                    match parse_rpc_message(trimmed) {
-                        Err(err) => emit_line(rpc_error((), err)),
-                        Ok(msg) => {
-                            let req_id = map_get(msg, "id")
-                            let method = map_get(msg, "method") ?? ""
-                            if method == "notifications/cancelled" => {
-                                let target = to_string(map_get(map_get(msg, "params") ?? #{}, "requestId") ?? "")
-                                let tok = map_get(cell.get(active_cancels), target)
-                                if tok != () => { cancel.set(tok) }
-                            } else => {
-                                let tok = cancel.token()
-                                if req_id != () => {
-                                    cell.update(active_cancels, (m) => map_set(m, to_string(req_id), tok))
-                                }
-                                cell.update(inflight, (n) => n + 1)
-                                let _t = spawn {
-                                    let _ = attempt(() => {
-                                        match handle_request(server, msg, { cancel: tok, on_notification: emit_line }) {
-                                            Ok(out) => if out.response != () => { emit_line(out.response) },
-                                            Err(err) => if req_id != () => { emit_line(rpc_error(req_id, err)) },
-                                        }
-                                    })
-                                    if req_id != () => {
-                                        cell.update(active_cancels, (m) => {
-                                            let mut next = #{}
-                                            for k in map_keys(m) {
-                                                if k != to_string(req_id) => { next = map_set(next, k, map_get(m, k)) }
-                                            }
-                                            next
-                                        })
-                                    }
-                                    cell.update(inflight, (n) => n - 1)
-                                    let _ = chan.send(done_ch, 1)
-                                }
-                            }
-                        },
+        }
+    }
+    let _ = chan.send(events, { kind: "end" })
+}
+
+fn write_line(msg) = {
+    println(encode_rpc(msg))
+    let _ = os.flush()
+}
+
+// Runs on a thread of its own. Everything it has to say goes to the main loop.
+fn answer(server, msg, token, events, key: String) = {
+    let say = (out) => { let _ = chan.send(events, { kind: "say", token, out }) }
+    let subscription = match attempt(() => handle_request(server, msg, { cancel: token, on_notification: say, keep_open: true })) {
+        Ok(Ok(out)) => {
+            if out.response != () => say(out.response)
+            out.subscription
+        },
+        Ok(Err(err)) => { say(rpc_error(map_get(msg, "id"), err)); () },
+        Err(why) => { eprintln(`mcp: ${why}`); () },
+    }
+    let _ = chan.send(events, { kind: "done", key, subscription })
+}
+
+/// Answers standard input until it closes. Each request runs on its own thread,
+/// and this one alone writes and knows what is running.
+share fn serve_stdio(server) = {
+    let events = chan.new()
+    let _reader = spawn read_lines(events)
+    // By request id: its cancel token, and the broker's key once it listens.
+    let mut active = #{}
+    let mut running = 0
+    let mut ended = false
+    while !ended || running > 0 {
+        let event = unwrap(chan.recv(events))
+        if event.kind == "end" => { ended = true }
+        // Nothing more goes out for a request once it is cancelled.
+        else if event.kind == "say" => { if !cancel.is_set(event.token) => write_line(event.out) }
+        else if event.kind == "done" => {
+            running = running - 1
+            let entry = map_get(active, event.key)
+            let cancelled = entry == () || cancel.is_set(entry.token)
+            if event.subscription != () && cancelled => (server.broker.unsubscribe)(event.subscription)
+            active = if event.subscription == () || cancelled => map_remove(active, event.key)
+                else => map_set(active, event.key, { ...entry, subscription: event.subscription })
+        }
+        else if str.trim(event.line) != "" => match parse_rpc_message(event.line) {
+            Err(err) => write_line(rpc_error((), err)),
+            Ok(msg) => {
+                if map_get(msg, "method") == "notifications/cancelled" => {
+                    // `show` keeps the ids 1 and "1" apart.
+                    let key = show(map_get(map_get(msg, "params") ?? #{}, "requestId"))
+                    let entry = map_get(active, key)
+                    if entry != () => {
+                        cancel.set(entry.token)
+                        if entry.subscription != () => {
+                            (server.broker.unsubscribe)(entry.subscription)
+                            active = map_remove(active, key)
+                        }
                     }
+                }
+                else if map_has_key(msg, "method") && map_has_key(msg, "id") => {
+                    let key = show(map_get(msg, "id"))
+                    let token = cancel.token()
+                    active = map_set(active, key, { token, subscription: () })
+                    running = running + 1
+                    let _t = spawn answer(server, msg, token, events, key)
                 }
             },
         }
-    }
-
-    while cell.get(inflight) > 0 {
-        let _ = chan.recv(done_ch)
     }
 }

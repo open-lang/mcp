@@ -1,8 +1,8 @@
 use codec { t_string, t_int, t_list, t_default, t_record, describe }
 use fetch { new_client, mock_transport, recording_transport, ok_response }
 use index {
-    tool, define_tool, new_server, add_tool, resource_link,
-    connect_memory, connect_http, http_handler, discover, call_tool, listen,
+    tool, define_tool, new_server, new_broker, add_tool, resource_link,
+    connect_memory, connect_http, http_handler, discover, call_tool, listen, server_info_of,
 }
 
 @tool
@@ -24,16 +24,16 @@ let SEARCH_NOTES = {
     }),
 }
 
-let server = new_server({ name: "notes", version: "0.1.0" }) |> add_tool(SEARCH_NOTES)
+let server = new_server({ name: "notes", version: "0.1.0", broker: new_broker() }) |> add_tool(SEARCH_NOTES)
 let client = connect_memory(server)
 let info = unwrap(discover(client))
-println(`Discovered ${info.serverInfo.name} (${join(info.protocolVersions, ", ")})`)
+println(`Discovered ${server_info_of(info).name} (${join(info.supportedVersions, ", ")})`)
 
 let res = unwrap(call_tool(client, "search_notes", #{ "query": "architecture" }))
 println(`Matches: ${join(res.structuredContent.matches, ", ")} (total=${res.structuredContent.total})`)
 
 let sub = unwrap(listen(client, #{ "toolsListChanged": true }))
-println(`Subscribed: ${sub.subscriptionId}`)
+println(`Subscribed to: ${join(map_keys(sub.notifications), ", ")}`)
 
 let handler = http_handler(server)
 let rec = recording_transport(mock_transport((req) => {

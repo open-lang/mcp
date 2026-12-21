@@ -1,27 +1,31 @@
-//! Stateless MCP 2026-07-28 core server dispatcher and tool middlewares.
+//! The server: what it has, and what it answers to one message. It keeps nothing
+//! between requests, so every transport calls the same `handle_request`.
 
 use lib.error {
     McpError, MethodNotFound, InvalidParams, UnsupportedProtocolVersion, ToolNotFound,
-    ProtocolError, RPC_INTERNAL_ERROR,
+    MissingClientCapability, ResourceNotFound, ProtocolError,
+    RPC_INTERNAL_ERROR, RPC_LEGACY_RESOURCE_NOT_FOUND, format_mcp_error,
 }
 use lib.protocol_meta {
     MCP_VERSION_LATEST, MCP_VERSION_LEGACY,
     META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO,
-    META_SERVER_INFO, META_LOG_LEVEL,
+    META_SERVER_INFO, META_LOG_LEVEL, META_SUBSCRIPTION_ID,
 }
 use lib.jsonrpc { deep_to_map, rpc_result, rpc_error, rpc_notification }
 use lib.tool { tool_descriptor, invoke_tool }
 use lib.resource { resource_descriptor, template_descriptor, read_resource_entry }
 use lib.prompt { prompt_descriptor }
-use lib.subscribe { new_broker, normalize_subscription_filter, subscription_ack }
-use lib.extension { dispatch_extension }
+use lib.subscribe { normalize_subscription_filter, subscription_ack }
+use lib.extension { dispatch_extension, EXT_TASKS_ID }
 
 share fn new_server(opts = {}) = {
     name: opts.name ?? "mcp-server",
     version: opts.version ?? "0.1.0",
     title: opts.title ?? (),
     instructions: opts.instructions ?? (),
+    // How long a client may keep an answer, and whether other callers may share it.
     discover_cache: opts.discover_cache ?? #{ "ttlMs": 300000, "cacheScope": "public" },
+    list_cache: opts.list_cache ?? #{ "ttlMs": 0, "cacheScope": "private" },
     compat: opts.compat ?? [],
     oauth: opts.oauth ?? (),
     tools: [],
@@ -30,9 +34,8 @@ share fn new_server(opts = {}) = {
     prompts: [],
     extensions: [],
     tool_middlewares: [],
-    broker: opts.broker ?? new_broker(),
-    sessions: cell(#{}),
-    session_seq: cell(0),
+    // From `new_broker()`, for a server whose lists and resources change.
+    broker: opts.broker ?? (),
 }
 
 fn upsert_by_key(items: [Any], key_fn, entry) -> [Any] = {
@@ -67,11 +70,12 @@ share fn server_info(server) -> Map = {
 
 share fn server_capabilities(server) -> Map = {
     let mut caps = #{}
-    if len(server.tools) > 0 => { caps = map_set(caps, "tools", #{ "listChanged": true }) }
+    let changes = if server.broker != () => #{ "listChanged": true } else => #{}
+    if len(server.tools) > 0 => { caps = map_set(caps, "tools", changes) }
     if len(server.resources) > 0 || len(server.resource_templates) > 0 => {
-        caps = map_set(caps, "resources", #{ "subscribe": true, "listChanged": true })
+        caps = map_set(caps, "resources", if server.broker != () => map_set(changes, "subscribe", true) else => changes)
     }
-    if len(server.prompts) > 0 => { caps = map_set(caps, "prompts", #{ "listChanged": true }) }
+    if len(server.prompts) > 0 => { caps = map_set(caps, "prompts", changes) }
     if len(server.extensions) > 0 => {
         let mut exts = #{}
         for ext in server.extensions {
@@ -85,9 +89,51 @@ share fn server_capabilities(server) -> Map = {
 fn supported_versions(server) -> [String] =
     [MCP_VERSION_LATEST] + (server.compat ?? [])
 
-fn attach_server_meta(server, result: Map) -> Map = {
-    let existing = map_get(result, "_meta") ?? #{}
-    map_set(result, "_meta", map_set(existing, META_SERVER_INFO, server_info(server)))
+let CACHEABLE = ["tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list"]
+
+// What every modern result carries besides its own fields.
+fn finish_result(server, method: String, result: Map) -> Map = {
+    let mut out = map_set(result, "_meta", map_set(map_get(result, "_meta") ?? #{}, META_SERVER_INFO, server_info(server)))
+    if !map_has_key(out, "resultType") => { out = map_set(out, "resultType", "complete") }
+    if contains(CACHEABLE, method) && out.resultType == "complete" => map_merge(server.list_cache, out) else => out
+}
+
+fn is_map(value) -> Bool = contains(["Map", "Object", "JsonObject"], typeof(value))
+
+fn has_capability(caps: Map, needed: Map) -> Bool =
+    len(filter(map_keys(needed), (k) => {
+        let have = map_get(caps, k)
+        !is_map(have) || !has_capability(have, map_get(needed, k))
+    })) == 0
+
+fn input_capability(request) -> Map = {
+    let method = map_get(request, "method")
+    if method == "elicitation/create" => {
+        let mode = map_get(map_get(request, "params") ?? #{}, "mode") ?? "form"
+        // A client that declares elicitation and names no mode has the form.
+        if mode == "url" => #{ "elicitation": #{ "url": #{} } } else => #{ "elicitation": #{} }
+    }
+    else if method == "sampling/createMessage" => #{ "sampling": #{} }
+    else => #{ "roots": #{} }
+}
+
+// A client gets a request for input or a task only when it said it can take one.
+fn check_result_kind(result: Map, caps: Map) -> Result<Map, McpError> = {
+    let kind = map_get(result, "resultType") ?? "complete"
+    let mut needed = #{}
+    if kind == "task" => { needed = #{ "extensions": map_set(#{}, EXT_TASKS_ID, #{}) } }
+    if kind == "input_required" => {
+        let requests = map_get(result, "inputRequests") ?? #{}
+        for key in map_keys(requests) { needed = map_merge(needed, input_capability(map_get(requests, key))) }
+    }
+    if has_capability(caps, needed) => Ok(result) else => Err(MissingClientCapability(needed))
+}
+
+// A legacy client hears of no changes: this library sends them on
+// `subscriptions/listen` only.
+fn legacy_capabilities(server) -> Map = {
+    let caps = server_capabilities(server)
+    fold(map_keys(caps), #{}, (acc, k) => if k == "extensions" => acc else => map_set(acc, k, #{}))
 }
 
 fn find_tool(server, name: String) = {
@@ -108,8 +154,10 @@ fn build_context(params: Map, opts, req_meta: Map) -> Map = {
         "protocol_version": map_get(req_meta, META_PROTOCOL_VERSION) ?? MCP_VERSION_LATEST,
         "client_capabilities": map_get(req_meta, META_CLIENT_CAPABILITIES) ?? #{},
         "client_info": map_get(req_meta, META_CLIENT_INFO),
-        "log_level": map_get(req_meta, META_LOG_LEVEL) ?? "info",
+        "log_level": map_get(req_meta, META_LOG_LEVEL),
         "meta": req_meta,
+        "input_responses": map_get(params, "inputResponses") ?? #{},
+        "request_state": map_get(params, "requestState"),
         "principal": opts.principal ?? "anonymous",
         "scopes": opts.scopes ?? [],
         "cancel": cancel_tok,
@@ -125,12 +173,10 @@ fn build_context(params: Map, opts, req_meta: Map) -> Map = {
 }
 
 share fn handle_discover(server) -> Map = {
-    let mut out = #{
-        "protocolVersions": supported_versions(server),
-        "serverInfo": server_info(server),
+    let mut out = map_merge(server.discover_cache, #{
+        "supportedVersions": supported_versions(server),
         "capabilities": server_capabilities(server),
-        "cache": server.discover_cache,
-    }
+    })
     if server.instructions != () => { out = map_set(out, "instructions", server.instructions) }
     out
 }
@@ -169,7 +215,7 @@ share fn with_tool_policy(server, guard_fn) =
         }
     })
 
-share fn dispatch_core(server, method: String, params: Map, ctx, opts) -> Result<Map, McpError> = {
+share fn dispatch_core(server, method: String, params: Map, ctx) -> Result<Map, McpError> = {
     if method == "server/discover" => Ok(handle_discover(server))
     else if method == "tools/list" => Ok(#{ "tools": map(server.tools, tool_descriptor) })
     else if method == "tools/call" => {
@@ -207,98 +253,134 @@ share fn dispatch_core(server, method: String, params: Map, ctx, opts) -> Result
             Err(raised) => Err(ProtocolError(RPC_INTERNAL_ERROR, to_string(raised))),
         }
     }
-    else if method == "subscriptions/listen" => {
-        let filter = normalize_subscription_filter(params)
-        let long_lived_sink = opts.long_lived_sink ?? ((n) => ())
-        let ack_sink = opts.on_notification ?? ((n) => ())
-        let sub_id = (server.broker.subscribe)(filter, long_lived_sink, ack_sink)
-        Ok(#{ "subscriptionId": sub_id, "filter": filter })
-    }
     else => dispatch_extension(server.extensions, method, ctx, params)
 }
 
+/// Whether the message is a request of the 2025-11-25 era that this server
+/// takes: it has no protocol version in `_meta`, or that one.
+share fn is_legacy_request(server, msg: Map) -> Bool = {
+    if !contains(server.compat ?? [], MCP_VERSION_LEGACY) => return false
+    let version = map_get(meta_of(params_of(msg)), META_PROTOCOL_VERSION)
+    version == () || version == MCP_VERSION_LEGACY
+}
+
+/// The `_meta` every modern request needs, checked before anything runs.
+share fn check_request_meta(server, msg: Map) -> Result<(), McpError> = {
+    let req_meta = meta_of(params_of(msg))
+    let version = map_get(req_meta, META_PROTOCOL_VERSION)
+    if version == () => Err(InvalidParams(`_meta is missing ${META_PROTOCOL_VERSION}`, ()))
+    else if to_string(version) != MCP_VERSION_LATEST =>
+        Err(UnsupportedProtocolVersion(to_string(version), supported_versions(server)))
+    else if !is_map(map_get(req_meta, META_CLIENT_CAPABILITIES)) =>
+        Err(InvalidParams(`_meta is missing ${META_CLIENT_CAPABILITIES}`, ()))
+    else => Ok(())
+}
+
+fn params_of(msg: Map) -> Map = {
+    let params = map_get(msg, "params")
+    if is_map(params) => deep_to_map(params) else => #{}
+}
+
+fn meta_of(params: Map) -> Map = {
+    let req_meta = map_get(params, "_meta")
+    if is_map(req_meta) => req_meta else => #{}
+}
+
+fn legacy_result(server, method: String, params: Map, ctx) -> Result<Map, McpError> = {
+    if method == "initialize" => {
+        let out = #{
+            "protocolVersion": MCP_VERSION_LEGACY,
+            "capabilities": legacy_capabilities(server),
+            "serverInfo": server_info(server),
+        }
+        return Ok(if server.instructions != () => map_set(out, "instructions", server.instructions) else => out)
+    }
+    if method == "ping" => return Ok(#{})
+    if method == "server/discover" => return Err(MethodNotFound(method))
+    match dispatch_core(server, method, params, ctx) {
+        Ok(result) => check_result_kind(result, #{}),
+        Err(ResourceNotFound(uri)) => Err(ProtocolError(RPC_LEGACY_RESOURCE_NOT_FOUND, format_mcp_error(ResourceNotFound(uri)))),
+        Err(err) => Err(err),
+    }
+}
+
+// What the client asked to hear of, less what this server has nothing of.
+fn honored_filter(server, asked: Map) -> Map = {
+    if server.broker == () => return #{}
+    let caps = server_capabilities(server)
+    let owner = #{
+        "toolsListChanged": "tools", "promptsListChanged": "prompts",
+        "resourcesListChanged": "resources", "resourceSubscriptions": "resources",
+    }
+    fold(map_keys(normalize_subscription_filter(asked)), #{}, (acc, k) =>
+        if map_has_key(caps, map_get(owner, k)) => map_set(acc, k, map_get(asked, k)) else => acc)
+}
+
+/// Answers one message with `{ response, notifications, session_id, subscription }`.
+/// `response` is `()` for a notification and for a subscription that stays open.
+///
+/// Options: `on_notification` gets each notification as it is made, `cancel` is
+/// the token a tool sees as `ctx.cancel`, `principal` and `scopes` say who asks,
+/// and `keep_open` tells that the transport can deliver events after the answer.
 share fn handle_request(server, msg: Map, opts = {}) -> Result<Map, McpError> = {
-    let has_id = map_has_key(msg, "id")
     let req_id = map_get(msg, "id")
     let method = to_string(map_get(msg, "method") ?? "")
-    let raw_params = map_get(msg, "params")
-    let params = if raw_params != () && (typeof(raw_params) == "Map" || typeof(raw_params) == "Object" || typeof(raw_params) == "JsonObject") =>
-        deep_to_map(raw_params)
-    else => #{}
-    let raw_meta = map_get(params, "_meta")
-    let req_meta = if raw_meta != () && (typeof(raw_meta) == "Map" || typeof(raw_meta) == "Object" || typeof(raw_meta) == "JsonObject") =>
-        deep_to_map(raw_meta)
-    else => #{}
+    let params = params_of(msg)
+    let req_meta = meta_of(params)
     let notifs = cell([])
     let emit = (n) => {
         cell.update(notifs, (xs) => xs + [n])
         if opts.on_notification != () => { (opts.on_notification)(n) }
     }
-    let eff_opts = { ...opts, on_notification: emit, long_lived_sink: opts.on_notification }
+    let answer = (response, session_id = (), subscription = ()) =>
+        Ok(#{ "response": response, "notifications": cell.get(notifs), "session_id": session_id, "subscription": subscription })
 
-    // Notifications require no JSON-RPC response.
-    if !has_id => {
+    if !map_has_key(msg, "id") => {
         if method == "notifications/cancelled" && opts.on_cancel != () => {
             (opts.on_cancel)(map_get(params, "requestId"), map_get(params, "reason"))
         }
-        return Ok(#{ "response": (), "notifications": cell.get(notifs), "session_id": () })
+        return answer(())
     }
 
-    // Legacy 2025-11-25 methods are handled when compat includes that version.
-    let legacy_ok = contains(server.compat ?? [], MCP_VERSION_LEGACY)
-    if method == "initialize" && legacy_ok => {
-        let seq_n = cell.get(server.session_seq) + 1
-        cell.set(server.session_seq, seq_n)
-        let sid = `sess_${time.now_ms()}_${seq_n}`
-        let legacy_res = #{
-            "protocolVersion": MCP_VERSION_LEGACY,
-            "capabilities": server_capabilities(server),
-            "serverInfo": server_info(server),
+    let ctx = build_context(params, { ...opts, on_notification: emit }, req_meta)
+    if is_legacy_request(server, msg) => {
+        let mut session_id = opts.session_id
+        if method == "initialize" => {
+            session_id = `sess_${crypto.random_hex(16)}`
         }
-        cell.update(server.sessions, (m) => map_set(m, sid, true))
-        return Ok(#{
-            "response": rpc_result(req_id, legacy_res),
-            "notifications": cell.get(notifs),
-            "session_id": sid,
-        })
-    }
-    if method == "ping" && legacy_ok => {
-        return Ok(#{
-            "response": rpc_result(req_id, #{}),
-            "notifications": cell.get(notifs),
-            "session_id": opts.session_id,
-        })
-    }
-    if (method == "resources/subscribe" || method == "resources/unsubscribe") && legacy_ok => {
-        return Ok(#{
-            "response": rpc_result(req_id, #{}),
-            "notifications": cell.get(notifs),
-            "session_id": opts.session_id,
-        })
+        return answer(match legacy_result(server, method, params, ctx) {
+            Ok(result) => rpc_result(req_id, result),
+            Err(err) => rpc_error(req_id, err),
+        }, session_id)
     }
 
-    // Enforce per-request protocol version on modern calls (except server/discover itself).
-    if method != "server/discover" => {
-        let requested_ver = map_get(req_meta, META_PROTOCOL_VERSION)
-        if requested_ver != () && !contains(supported_versions(server), to_string(requested_ver)) => {
-            let err = UnsupportedProtocolVersion(to_string(requested_ver), supported_versions(server))
-            return Ok(#{
-                "response": rpc_error(req_id, err),
-                "notifications": cell.get(notifs),
-                "session_id": (),
-            })
+    match check_request_meta(server, msg) {
+        Err(err) => return answer(rpc_error(req_id, err)),
+        Ok(_) => {},
+    }
+
+    if method == "subscriptions/listen" => {
+        let asked = map_get(params, "notifications")
+        if !is_map(asked) => return answer(rpc_error(req_id, InvalidParams("params.notifications is missing", ())))
+        let honored = honored_filter(server, asked)
+        // The acknowledgement has to come before the first event.
+        emit(subscription_ack(req_id, honored))
+        if opts.keep_open ?? false => {
+            let key = if len(map_keys(honored)) == 0 || opts.on_notification == () => ()
+                else => (server.broker.subscribe)(req_id, honored, opts.on_notification)
+            return answer((), (), key)
         }
+        let closed = #{ "_meta": map_set(#{}, META_SUBSCRIPTION_ID, req_id) }
+        return answer(rpc_result(req_id, finish_result(server, method, closed)))
     }
 
-    let ctx = build_context(params, eff_opts, req_meta)
-    let outcome = dispatch_core(server, method, params, ctx, eff_opts)
-    let response = match outcome {
-        Ok(result) => rpc_result(req_id, attach_server_meta(server, result)),
+    let caps = map_get(req_meta, META_CLIENT_CAPABILITIES)
+    let outcome = match dispatch_core(server, method, params, ctx) {
+        Ok(result) => check_result_kind(deep_to_map(result), caps),
+        Err(err) => Err(err),
+    }
+    answer(match outcome {
+        Ok(result) => rpc_result(req_id, finish_result(server, method, result)),
         Err(err) => rpc_error(req_id, err),
-    }
-    Ok(#{
-        "response": response,
-        "notifications": cell.get(notifs),
-        "session_id": opts.session_id,
     })
 }

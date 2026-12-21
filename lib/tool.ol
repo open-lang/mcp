@@ -1,7 +1,7 @@
 //! Tool descriptors, codec-backed JSON Schema validation, and structuredContent packing.
 
-use codec { decode_value, encode_value, to_json_schema, format_codec_error, issues_of }
-use lib.error { McpError, InvalidParams, ToolFailed, format_mcp_error }
+use codec { decode_value, encode_value, to_json_schema, format_codec_error }
+use lib.error { McpError, ToolFailed, format_mcp_error }
 use lib.protocol_meta { text_content }
 
 share fn define_tool(spec) = {
@@ -21,6 +21,7 @@ share fn define_tool(spec) = {
         output_codec,
         inputSchema: input_schema,
         outputSchema: output_schema,
+        meta: spec.meta ?? (),
         run: spec.run,
     }
 }
@@ -35,6 +36,7 @@ share fn tool_descriptor(tool) -> Map = {
     if len(tool.icons) > 0 => { out = map_set(out, "icons", tool.icons) }
     if len(map_keys(tool.annotations)) > 0 => { out = map_set(out, "annotations", tool.annotations) }
     if tool.outputSchema != () => { out = map_set(out, "outputSchema", tool.outputSchema) }
+    if tool.meta != () => { out = map_set(out, "_meta", tool.meta) }
     out
 }
 
@@ -57,7 +59,8 @@ fn validate_and_encode_output(tool, raw_out) -> Result<Map, String> = {
 fn pack_tool_output(tool, outcome) -> Map = {
     let ty = typeof(outcome)
     let is_obj = ty == "Object" || ty == "Map" || ty == "JsonObject"
-    if is_obj && map_has_key(outcome, "content") => outcome
+    // A result that says what it is (input_required, task) goes out as it is.
+    if is_obj && (map_has_key(outcome, "resultType") || map_has_key(outcome, "content")) => to_plain_map(outcome)
     else if is_obj && map_has_key(outcome, "structured") => {
         match validate_and_encode_output(tool, outcome.structured) {
             Err(why) => #{ "content": [text_content(`tool output validation failed: ${why}`)], "isError": true },
@@ -87,7 +90,11 @@ share fn invoke_tool(tool, ctx, raw_args) -> Result<Map, McpError> = {
     let args_val = if tool.input_codec != () => {
         match decode_value(tool.input_codec, raw_args ?? #{}) {
             Ok(decoded) => decoded,
-            Err(err) => return Err(InvalidParams(format_codec_error(err), #{ "issues": issues_of(err) })),
+            Err(err) => return Ok(#{
+                // In the result, where the model can read it and try again.
+                "content": [text_content(`invalid arguments: ${format_codec_error(err)}`)],
+                "isError": true,
+            }),
         }
     } else => (raw_args ?? #{})
 

@@ -3,17 +3,6 @@
 use lib.error { McpError, InvalidParams }
 use lib.jsonrpc { deep_to_map }
 
-fn constant_time_equal(left: String, right: String) -> Bool = {
-    if str.length(left) != str.length(right) => return false
-    let lc = str.chars(left)
-    let rc = str.chars(right)
-    let mut diff = 0
-    for i in range(0, len(lc)) {
-        if lc[i] != rc[i] => { diff = diff + 1 }
-    }
-    diff == 0
-}
-
 share fn mint_handle(secret: String, kind: String, payload, opts = {}) -> String = {
     let exp_ms = if opts.ttl_ms != () => (opts.now_ms ?? time.now_ms()) + opts.ttl_ms else => ()
     let envelope = #{
@@ -32,7 +21,7 @@ share fn verify_handle(secret: String, expected_kind: String, token: String, opt
     let body = str.substring(token, 0, dot)
     let sig = str.substring(token, dot + 1, str.length(token))
     let expected_sig = crypto.hmac_sha256(secret, body)
-    if !constant_time_equal(sig, expected_sig) => {
+    if !crypto.secure_compare(sig, expected_sig) => {
         return Err(InvalidParams("invalid state handle signature", ()))
     }
     let raw_json = match base64.decode(body) {

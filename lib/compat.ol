@@ -1,5 +1,9 @@
 //! Dual-era compatibility helpers for MCP 2025-11-25 clients and servers.
 
+use lib.error {
+    McpError, UnsupportedProtocolVersion, HeaderMismatch, MissingClientCapability,
+    AuthError, TransportError, HttpError,
+}
 use lib.protocol_meta { MCP_VERSION_LEGACY, MCP_VERSION_LATEST, META_PROTOCOL_VERSION }
 use lib.jsonrpc { rpc_request, rpc_notification }
 use lib.server { with_compat }
@@ -20,9 +24,17 @@ share fn legacy_initialize_request(id, client_info, client_caps = #{}) -> Map =
 share fn legacy_initialized_notification() -> Map =
     rpc_notification("notifications/initialized", #{})
 
-share fn is_legacy_fallback_error(rpc_err) -> Bool = {
-    let code = map_get(rpc_err, "code") ?? 0
-    code == -32601 || code == -32022
+/// Whether an error to `server/discover` means the server is of the older era.
+/// Only the errors that a modern server alone can give say that it is not, and
+/// a refusal or a dead connection says nothing about the era.
+share fn is_legacy_fallback_error(err: McpError) -> Bool = match err {
+    UnsupportedProtocolVersion(_, supported) => !contains(supported, MCP_VERSION_LATEST) && contains(supported, MCP_VERSION_LEGACY),
+    HeaderMismatch(_) => false,
+    MissingClientCapability(_) => false,
+    AuthError(_, _) => false,
+    TransportError(_) => false,
+    HttpError(status, _) => contains([400, 404, 405], status),
+    _ => true,
 }
 
 share fn request_protocol_version(msg: Map) -> String = {

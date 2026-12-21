@@ -6,7 +6,7 @@ use index {
     parse_rpc_message, rpc_request,
     mint_handle, verify_handle,
     resource_link, icon, tool_annotations,
-    InvalidRequest, InvalidParams, ResourceNotFound,
+    InvalidRequest, ResourceNotFound,
     MCP_VERSION_LATEST,
 }
 
@@ -61,11 +61,11 @@ test "@tool generates structs, JSON Schema 2020-12, validates input, and packs s
     assert_eq(ok_res.content[1].type, "resource_link")
 
     match invoke_tool(SEARCH_NOTES, #{}, #{ "query": "" }) {
-        Err(InvalidParams(msg, data)) => {
-            assert_true(str.contains(msg, "query"))
-            assert_true(len(data.issues) > 0)
+        Ok(out) => {
+            assert_eq(out.isError, true)
+            assert_true(str.contains(out.content[0].text, "query"))
         },
-        _ => assert_true(false),
+        Err(_) => assert_true(false),
     }
 }
 
