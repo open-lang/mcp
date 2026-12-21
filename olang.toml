@@ -1,0 +1,12 @@
+[package]
+name = "mcp"
+version = "0.1.0"
+authors = []
+license = "MIT"
+
+[dependencies]
+codec = { path = "../codec" }
+fetch = { path = "../fetch" }
+
+[check]
+promote = ["exhaustiveness", "shape", "shadow"]

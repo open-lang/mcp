@@ -1,0 +1,17 @@
+version = 1
+
+[package.codec]
+checksum = "44d7cd83cfc461e22eb7d56f16bfecfce3d69b72e28d01bf73206f2a61d703d1"
+dependencies = []
+
+[package.codec.source]
+kind = "path"
+path = "../codec"
+
+[package.fetch]
+checksum = "90d6fbbc5659aee99912974d25d99894ba7559338c5ba5c34c91e5f128c44f11"
+dependencies = ["codec"]
+
+[package.fetch.source]
+kind = "path"
+path = "../fetch"
