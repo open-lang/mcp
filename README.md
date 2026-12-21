@@ -7,8 +7,8 @@ the protocol, over stdio and HTTP. A server can also accept clients of the
 2025-11-25 revision, and a client falls back to it by itself.
 
 ```olang
-use codec { t_string, t_int, t_list, t_default, describe }
-use mcp { tool, new_server, add_tool, connect_memory, call_tool }
+use codec { t_record, t_string, t_int, t_list, t_default, describe }
+use mcp { tool, define_tool, new_server, add_tool, connect_memory, call_tool }
 
 @tool
 let SEARCH_NOTES = {
@@ -28,6 +28,9 @@ let client = connect_memory(server)
 let result = unwrap(call_tool(client, "search_notes", #{ "query": "intro" }))
 println(result.structuredContent.matches[0])   // intro.md
 ```
+
+The code that `@tool` writes uses `define_tool` and `t_record`, so import them
+too.
 
 `serve_stdio(server)` answers a client that started the program, and
 `serve_http(server, { port: 8080 })` answers over HTTP. `connect_stdio` and
