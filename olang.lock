@@ -1,7 +1,7 @@
 version = 1
 
 [package.codec]
-checksum = "44d7cd83cfc461e22eb7d56f16bfecfce3d69b72e28d01bf73206f2a61d703d1"
+checksum = "ec7562b746b9055daef4839233de521063394e8cd513c22535d9389f30af701f"
 dependencies = []
 
 [package.codec.source]

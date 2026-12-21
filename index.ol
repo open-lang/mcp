@@ -29,3 +29,26 @@ share use lib.resource {
     match_uri_template, read_resource_entry,
 }
 share use lib.prompt { define_prompt, prompt_descriptor, prompt_message }
+share use lib.elicit { elicit_form_request, elicit_url_request, decode_elicitation_result }
+share use lib.subscribe { normalize_subscription_filter, subscription_ack, new_broker }
+share use lib.extension {
+    EXT_TASKS_ID, EXT_APPS_ID,
+    define_extension, tasks_extension, apps_extension, app_ui_meta, dispatch_extension,
+}
+share use lib.auth { protected_resource_metadata, www_authenticate_header, verify_bearer_request }
+share use lib.server {
+    new_server, add_tool, add_resource, add_resource_template, add_prompt, add_extension,
+    use_tool_middleware, with_compat, server_info, server_capabilities, handle_discover,
+    with_tool_logging, with_tool_policy, handle_request,
+}
+share use lib.compat {
+    enable_legacy_compat, legacy_initialize_request, legacy_initialized_notification,
+    is_legacy_fallback_error, request_protocol_version,
+}
+share use lib.stdio { serve_stdio }
+share use lib.http_transport { http_handler, serve_http }
+share use lib.client {
+    connect_memory, connect_stdio, connect_http,
+    discover, list_tools, call_tool, list_resources, list_resource_templates,
+    read_resource, list_prompts, get_prompt, listen, close_client,
+}
