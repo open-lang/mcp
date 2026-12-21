@@ -7,7 +7,7 @@ use lib.error {
     RPC_INTERNAL_ERROR, RPC_LEGACY_RESOURCE_NOT_FOUND, format_mcp_error,
 }
 use lib.protocol_meta {
-    MCP_VERSION_LATEST, MCP_VERSION_LEGACY,
+    MCP_VERSION_LATEST,
     META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO,
     META_SERVER_INFO, META_LOG_LEVEL, META_SUBSCRIPTION_ID,
 }
@@ -256,12 +256,20 @@ share fn dispatch_core(server, method: String, params: Map, ctx) -> Result<Map, 
     else => dispatch_extension(server.extensions, method, ctx, params)
 }
 
-/// Whether the message is a request of the 2025-11-25 era that this server
-/// takes: it has no protocol version in `_meta`, or that one.
+/// Whether the message is a request of an older revision that this server takes:
+/// it has no protocol version in `_meta`, or one of those.
 share fn is_legacy_request(server, msg: Map) -> Bool = {
-    if !contains(server.compat ?? [], MCP_VERSION_LEGACY) => return false
+    let older = server.compat ?? []
+    if len(older) == 0 => return false
     let version = map_get(meta_of(params_of(msg)), META_PROTOCOL_VERSION)
-    version == () || version == MCP_VERSION_LEGACY
+    version == () || contains(older, version)
+}
+
+// The revision the client asked for when this server takes it. Otherwise the
+// newest it takes, and the client decides whether to go on.
+fn agreed_version(server, params: Map) -> String = {
+    let asked = map_get(params, "protocolVersion")
+    if contains(server.compat, asked) => asked else => last(sort(server.compat))
 }
 
 /// The `_meta` every modern request needs, checked before anything runs.
@@ -289,7 +297,7 @@ fn meta_of(params: Map) -> Map = {
 fn legacy_result(server, method: String, params: Map, ctx) -> Result<Map, McpError> = {
     if method == "initialize" => {
         let out = #{
-            "protocolVersion": MCP_VERSION_LEGACY,
+            "protocolVersion": agreed_version(server, params),
             "capabilities": legacy_capabilities(server),
             "serverInfo": server_info(server),
         }

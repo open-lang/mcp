@@ -14,7 +14,6 @@ mcp has servers and clients for the Model Context Protocol. The current version 
 | Item | Evidence | Done when |
 |---|---|---|
 | Test against another implementation | the tests run this library's client against its own server | the server passes with an official SDK's client, and the client with an official SDK's server | <!-- MCP-2 -->
-| Older revisions for legacy clients | `with_compat` serves 2025-11-25 only | a server can name the older revisions it takes | <!-- MCP-3 -->
 | Pages for long lists on the server | the server answers the whole list | `new_server` takes a page size | <!-- MCP-4 -->
 | `completion/complete` | a client cannot ask for suggested values | a prompt argument and a template parameter can name a function that suggests values | <!-- MCP-5 -->
 

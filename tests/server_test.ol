@@ -6,7 +6,7 @@ use index {
     elicit_form_request, elicit_url_request, decode_elicitation_result,
     tasks_extension, apps_extension, app_ui_meta,
     protected_resource_metadata, www_authenticate_header, verify_bearer_request,
-    http_handler, enable_legacy_compat,
+    http_handler, enable_legacy_compat, with_compat,
     rpc_request, rpc_notification, with_request_meta,
     MCP_VERSION_LATEST, MCP_VERSION_LEGACY, META_SERVER_INFO, META_SUBSCRIPTION_ID,
     RPC_UNSUPPORTED_PROTOCOL_VERSION,
@@ -150,6 +150,17 @@ test "elicitation, Tasks extension, Apps UI meta, and OAuth 2.1 metadata" {
     assert_true(map_has_key(ping.response, "result"))
     let notif = unwrap(handle_request(compat_srv, rpc_notification("notifications/initialized", #{})))
     assert_eq(notif.response, ())
+}
+
+test "each older client is answered in the revision it asks for" {
+    let all_of_them = enable_legacy_compat(build_server())
+    let agreed = (server, asked) => (unwrap(handle_request(server, rpc_request(1, "initialize", #{ "protocolVersion": asked })))).response.result.protocolVersion
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] { assert_eq(agreed(all_of_them, version), version) }
+    // one it does not know gets the newest, and the client decides
+    assert_eq(agreed(all_of_them, "2024-10-07"), "2025-11-25")
+    assert_eq(agreed(with_compat(build_server(), ["2025-03-26", "2025-06-18"]), "2025-11-25"), "2025-06-18")
+    let refused = unwrap(handle_request(build_server(), rpc_request(1, "initialize", #{ "protocolVersion": "2025-06-18" })))
+    assert_true(map_has_key(refused.response, "error"))
 }
 
 test "regression: Mcp-Name check, scoped OAuth metadata, DELETE session cleanup, case-insensitive Bearer, prompt validation, and publish isolation" {

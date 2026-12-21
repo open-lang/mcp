@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A server with `enable_legacy_compat` answers clients of 2025-06-18, 2025-03-26 and 2024-11-05 as well as 2025-11-25, each in the revision it asks for. `with_compat` names only some of them.
+
 ## 0.1.0
 
 The first release.

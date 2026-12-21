@@ -1,18 +1,16 @@
-//! Dual-era compatibility helpers for MCP 2025-11-25 clients and servers.
+//! Clients and servers of the older revisions, which start with `initialize`.
 
 use lib.error {
     McpError, UnsupportedProtocolVersion, HeaderMismatch, MissingClientCapability,
     AuthError, TransportError, HttpError,
 }
-use lib.protocol_meta { MCP_VERSION_LEGACY, MCP_VERSION_LATEST, META_PROTOCOL_VERSION }
+use lib.protocol_meta { MCP_VERSIONS_LEGACY, MCP_VERSION_LEGACY, MCP_VERSION_LATEST, META_PROTOCOL_VERSION }
 use lib.jsonrpc { rpc_request, rpc_notification }
 use lib.server { with_compat }
 
-share fn enable_legacy_compat(server) = {
-    let cur = server.compat ?? []
-    let next = if contains(cur, MCP_VERSION_LEGACY) => cur else => cur + [MCP_VERSION_LEGACY]
-    with_compat(server, next)
-}
+/// Also answers clients of the older revisions, from 2024-11-05 on. For only
+/// some of them, name those with `with_compat`.
+share fn enable_legacy_compat(server) = with_compat(server, MCP_VERSIONS_LEGACY)
 
 share fn legacy_initialize_request(id, client_info, client_caps = #{}) -> Map =
     rpc_request(id, "initialize", #{

@@ -1,5 +1,5 @@
 //! mcp: Model Context Protocol servers and clients, for the 2026-07-28 revision
-//! of the protocol and, when asked, the 2025-11-25 one.
+//! of the protocol and, when asked, the four before it.
 
 use lib.macro
 share use lib.macro { tool }
@@ -14,7 +14,7 @@ share use lib.error {
     format_mcp_error, error_to_rpc, rpc_to_error,
 }
 share use lib.protocol_meta {
-    MCP_VERSION_LATEST, MCP_VERSION_LEGACY, MCP_SUPPORTED_VERSIONS,
+    MCP_VERSION_LATEST, MCP_VERSION_LEGACY, MCP_VERSIONS_LEGACY, MCP_SUPPORTED_VERSIONS,
     META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO,
     META_SERVER_INFO, META_SUBSCRIPTION_ID, META_LOG_LEVEL,
     HEADER_PROTOCOL_VERSION, HEADER_METHOD, HEADER_NAME, HEADER_SESSION_ID,

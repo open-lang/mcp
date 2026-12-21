@@ -2,6 +2,8 @@
 
 share let MCP_VERSION_LATEST = "2026-07-28"
 share let MCP_VERSION_LEGACY = "2025-11-25"
+/// The revisions that start with `initialize`, newest first.
+share let MCP_VERSIONS_LEGACY = [MCP_VERSION_LEGACY, "2025-06-18", "2025-03-26", "2024-11-05"]
 share let MCP_SUPPORTED_VERSIONS = [MCP_VERSION_LATEST]
 
 share let META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"

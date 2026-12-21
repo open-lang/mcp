@@ -3,8 +3,9 @@
 Servers and clients for the
 [Model Context Protocol](https://modelcontextprotocol.io) in
 [olang](https://github.com/open-lang/olang). It speaks the 2026-07-28 revision of
-the protocol, over stdio and HTTP. A server can also accept clients of the
-2025-11-25 revision, and a client falls back to it by itself.
+the protocol, over stdio and HTTP. With `enable_legacy_compat` a server also
+answers clients of the four revisions before it, back to 2024-11-05. A client
+falls back to 2025-11-25 by itself.
 
 ```olang
 use codec { t_record, t_string, t_int, t_list, t_default, describe }
@@ -59,7 +60,7 @@ results, and on [fetch](https://github.com/open-lang/fetch) for HTTP.
 | `lib/server.ol` | the server, its middleware and its policy hooks |
 | `lib/stdio.ol`, `lib/http_transport.ol` | the two transports |
 | `lib/client.ol` | the client, over stdio, HTTP or in memory |
-| `lib/compat.ol` | the 2025-11-25 revision |
+| `lib/compat.ol` | the older revisions |
 | `lib/auth.ol`, `lib/handle.ol` | bearer tokens with protected resource metadata, and signed handles |
 
 A tool runs on a thread of its own, so it cannot use a `cell` made outside it.
@@ -80,7 +81,7 @@ Not there yet:
 - A server answers a list whole, without pages. The client does follow pages.
 - `completion/complete`, sampling and roots.
 - A resource template has one `{name}` in each part of its path. The other forms of RFC 6570 are not read.
-- 2025-11-25 is the only older revision. Its `resources/subscribe` is not served.
+- A client goes back no further than 2025-11-25. A server does not serve the older revisions' `resources/subscribe`, and does not read the batches of 2025-03-26.
 
 `@tool` does not work yet in a program packaged with `olang build --app`: olang
 1.1.3 does not find imported macros in the binary, and the program stops when
