@@ -3,24 +3,24 @@ olang = "1.1.3"
 
 [package.codec]
 version = "0.1.0"
-checksum = "4e792c9ad5bc6182b53d3de61599eb0ea7be20780422c2072a00e31316c17b26"
+checksum = "a80b7b785c177ea854cd94e5c61cf09663c6ee13f1283b1fde170b05368b3147"
 dependencies = []
 
 [package.codec.source]
 kind = "shelf"
 shelf = "codec"
-rev = "b6e5ab3a9d307601041e233483133e1e061a3fce"
+rev = "34dca2134f6e02290645de0838b16123bc55d195"
 github = "open-lang/codec"
 reference = "branch main"
 
 [package.fetch]
 version = "0.1.0"
-checksum = "b12082d8bf79b28f631a9ee757b46426c89b457c700b19b7c8f8af3f13b8f605"
+checksum = "d5317c74c0bea99201de35e48c940a1bfae5b04d959bf5f1f5796e1ff1a5513a"
 dependencies = ["codec"]
 
 [package.fetch.source]
 kind = "shelf"
 shelf = "fetch"
-rev = "90f8553371da69a6d1a4922f4d6554a59c85715b"
+rev = "da6596a056e6525c1f1553274e48e917d2f8a56c"
 github = "open-lang/fetch"
 reference = "branch main"

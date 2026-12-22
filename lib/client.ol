@@ -17,12 +17,12 @@ use lib.compat { legacy_initialize_request, legacy_initialized_notification, is_
 fn next_id(client) -> Int = shared.swap(client.id_seq, (n) => n + 1)
 
 fn make_client_state(send_fn, close_fn, opts, uses_headers = false) = {
-    send_fn,
-    close_fn,
+    send_fn: send_fn,
+    close_fn: close_fn,
     id_seq: shared.new(0),
     version: shared.new(opts.protocol_version ?? MCP_VERSION_LATEST),
     session_id: shared.new(()),
-    uses_headers,
+    uses_headers: uses_headers,
     // By tool name: the arguments its schema wants in headers. `()` until a list.
     param_specs: shared.new(()),
     client_info: opts.client_info ?? #{ "name": "olang-mcp-client", "version": "0.1.0" },

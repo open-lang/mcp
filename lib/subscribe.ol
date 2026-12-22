@@ -41,7 +41,7 @@ share fn new_broker() = {
     {
         subscribe: (request_id, filter: Map, sink) -> String => {
             let key = crypto.random_hex(8)
-            let entry = { id: request_id, filter: normalize_subscription_filter(filter), sink }
+            let entry = { id: request_id, filter: normalize_subscription_filter(filter), sink: sink }
             shared.swap(subs, (m) => map_set(m, key, entry))
             key
         },

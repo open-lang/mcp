@@ -7,7 +7,7 @@ share let EXT_TASKS_ID = "io.modelcontextprotocol/tasks"
 share let EXT_APPS_ID = "io.modelcontextprotocol/ui"
 
 share fn define_extension(id: String, spec = {}) = {
-    id,
+    id: id,
     capabilities: spec.capabilities ?? #{},
     methods: spec.methods ?? #{},
 }
@@ -57,7 +57,7 @@ share fn tasks_extension(opts = {}) = {
                     let base = map_set(task.wire, "lastUpdatedAt", dates.stamp_ms())
                     let wire = if len(map_keys(waiting)) > 0 => map_set(base, "inputRequests", waiting)
                         else => map_set(map_remove(base, "inputRequests"), "status", "working")
-                    map_set(m, id, { ...task, wire, responses })
+                    map_set(m, id, { ...task, wire: wire, responses: responses })
                 })
                 Ok(#{})
             },
@@ -77,7 +77,7 @@ share fn tasks_extension(opts = {}) = {
                 "ttlMs": ttl_ms, "pollIntervalMs": poll_ms,
             }
             if message != () => { wire = map_set(wire, "statusMessage", message) }
-            let task = { wire, principal: map_get(ctx, "principal") ?? "anonymous", started_ms: time.now_ms(), responses: #{} }
+            let task = { wire: wire, principal: map_get(ctx, "principal") ?? "anonymous", started_ms: time.now_ms(), responses: #{} }
             shared.swap(tasks, (m) => {
                 let kept = fold(map_keys(m), #{}, (acc, k) => if expired(map_get(m, k)) => acc else => map_set(acc, k, map_get(m, k)))
                 map_set(kept, id, task)

@@ -7,7 +7,7 @@ use lib.server { handle_request }
 fn read_lines(events) = {
     loop {
         match os.read_line() {
-            Ok(line) => { let _ = chan.send(events, { kind: "line", line }) },
+            Ok(line) => { let _ = chan.send(events, { kind: "line", line: line }) },
             Err(_) => break,
         }
     }
@@ -21,7 +21,7 @@ fn write_line(msg) = {
 
 // Runs on a thread of its own. Everything it has to say goes to the main loop.
 fn answer(server, msg, token, events, key: String) = {
-    let say = (out) => { let _ = chan.send(events, { kind: "say", token, out }) }
+    let say = (out) => { let _ = chan.send(events, { kind: "say", token: token, out: out }) }
     let subscription = match attempt(() => handle_request(server, msg, { cancel: token, on_notification: say, keep_open: true })) {
         Ok(Ok(out)) => {
             if out.response != () => say(out.response)
@@ -30,7 +30,7 @@ fn answer(server, msg, token, events, key: String) = {
         Ok(Err(err)) => { say(rpc_error(map_get(msg, "id"), err)); () },
         Err(why) => { eprintln(`mcp: ${why}`); () },
     }
-    let _ = chan.send(events, { kind: "done", key, subscription })
+    let _ = chan.send(events, { kind: "done", key: key, subscription: subscription })
 }
 
 /// Answers standard input until it closes. Each request runs on its own thread,
@@ -73,7 +73,7 @@ share fn serve_stdio(server) = {
                 else if map_has_key(msg, "method") && map_has_key(msg, "id") => {
                     let key = show(map_get(msg, "id"))
                     let token = cancel.token()
-                    active = map_set(active, key, { token, subscription: () })
+                    active = map_set(active, key, { token: token, subscription: () })
                     running = running + 1
                     let _t = spawn answer(server, msg, token, events, key)
                 }

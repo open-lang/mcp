@@ -121,7 +121,7 @@ fn collect_params(node, path: [String]) -> Result<Any, String> = {
             return Err(`x-mcp-header ${show(name)} is not a header name`)
         if len(path) == 0 || !contains(["string", "integer", "boolean"], map_get(node, "type")) =>
             return Err(`x-mcp-header ${name} is on something other than a string, integer or boolean parameter`)
-        found = [{ header: "mcp-param-" + str.to_lower(name), path, kind: map_get(node, "type") }]
+        found = [{ header: "mcp-param-" + str.to_lower(name), path: path, kind: map_get(node, "type") }]
     }
     for key in map_keys(node) {
         let child = map_get(node, key)

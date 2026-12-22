@@ -155,7 +155,7 @@ share fn http_handler(server, opts = {}) = {
         }
 
         let session_id = if legacy => map_get(headers, HEADER_SESSION_ID) else => ()
-        let outcome = match handle_request(server, msg, { principal, scopes, session_id }) {
+        let outcome = match handle_request(server, msg, { principal: principal, scopes: scopes, session_id: session_id }) {
             Ok(out) => out,
             Err(err) => return json_response(500, rpc_error(req_id, err)),
         }

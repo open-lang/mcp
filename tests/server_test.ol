@@ -266,7 +266,7 @@ test "tasks start from a tool, take input, end once, and belong to their caller"
 }
 
 fn post_to(handler, msg, headers) =
-    handler({ method: "POST", path: "/mcp", headers, body: unwrap(json.stringify(msg)) })
+    handler({ method: "POST", path: "/mcp", headers: headers, body: unwrap(json.stringify(msg)) })
 
 test "HTTP: the headers have to be there and match the body" {
     let query = define_tool({
