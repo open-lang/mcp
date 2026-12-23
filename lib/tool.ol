@@ -1,12 +1,25 @@
 //! Tool descriptors, codec-backed JSON Schema validation, and structuredContent packing.
 
-use codec { decode_value, encode_value, to_json_schema, format_codec_error }
+use codec { t_record, decode_value, encode_value, to_json_schema, format_codec_error }
 use lib.error { McpError, ToolFailed, format_mcp_error }
 use lib.protocol_meta { text_content }
 
+// A codec as it is, or a record of fields made into one, as `@tool` takes.
+fn codec_from(tool_name, key, value) = {
+    let is_codec = (v) => (typeof(v) == "Object" || typeof(v) == "Map") && typeof(map_get_or(v, "kind", ())) == "String"
+    if value == () || is_codec(value) => value
+    else if (typeof(value) == "Object" || typeof(value) == "Map") && all(map_values(value), is_codec) =>
+        t_record(value, { strict: true })
+    else => raise(`define_tool: \`${key}\` of ${tool_name} must be a codec or a record of codecs. A JSON Schema goes in \`${key}Schema\``)
+}
+
+/// A tool from `{ name, description, input, output, run }`. `input` and
+/// `output` are each a codec or a record of fields, and `input_codec` and
+/// `output_codec` are other names for them. `inputSchema` and `outputSchema`
+/// take a JSON Schema that is sent to clients and not checked here.
 share fn define_tool(spec) = {
-    let input_codec = spec.input_codec ?? ()
-    let output_codec = spec.output_codec ?? ()
+    let input_codec = spec.input_codec ?? codec_from(spec.name, "input", spec.input)
+    let output_codec = spec.output_codec ?? codec_from(spec.name, "output", spec.output)
     let input_schema = if input_codec != () => to_json_schema(input_codec)
         else => (spec.inputSchema ?? #{ "type": "object", "properties": #{} })
     let output_schema = if output_codec != () => to_json_schema(output_codec)

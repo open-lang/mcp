@@ -144,3 +144,19 @@ test "regression: JSON-RPC validation, deep_to_map, @tool hyphen/enum/output, UR
     })
     assert_true(is_err(read_resource_entry([panicking_r], [], #{}, "notes://boom")))
 }
+
+test "define_tool checks the arguments that input describes, as a record of fields or a codec" {
+    let fields = { name: t_string({ min: 1 }), n: t_default(t_int(), 1) }
+    for input in [fields, #{ "name": t_string({ min: 1 }), "n": t_default(t_int(), 1) }, t_record(fields)] {
+        let greet = define_tool({ name: "greet", input: input, run: (ctx, args) => Ok(`hi ${args.name} ${args.n}`) })
+        assert_eq(tool_descriptor(greet).inputSchema.required, ["name"])
+        assert_eq(unwrap(invoke_tool(greet, #{}, #{ "name": "ada" })).content[0].text, "hi ada 1")
+        assert_eq(unwrap(invoke_tool(greet, #{}, #{ "name": "" })).isError, true)
+    }
+    let total = define_tool({ name: "total", output: { total: t_int() }, run: (ctx, args) => Ok({ total: "x" }) })
+    assert_eq(unwrap(invoke_tool(total, #{}, #{})).isError, true)
+    // a field of the name `kind` is a field, and a JSON Schema is not a codec
+    let kinds = define_tool({ name: "kinds", input: { kind: t_string() }, run: (ctx, args) => Ok(args.kind) })
+    assert_eq(unwrap(invoke_tool(kinds, #{}, #{ "kind": "a" })).content[0].text, "a")
+    assert_true(is_err(attempt(() => define_tool({ name: "bad", input: #{ "type": "object" }, run: (ctx, args) => Ok("") }))))
+}
