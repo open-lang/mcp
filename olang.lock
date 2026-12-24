@@ -2,25 +2,25 @@ version = 1
 olang = "1.2.0"
 
 [package.codec]
-version = "0.1.0"
+version = "0.1.1"
 checksum = "a80b7b785c177ea854cd94e5c61cf09663c6ee13f1283b1fde170b05368b3147"
 dependencies = []
 
 [package.codec.source]
 kind = "shelf"
 shelf = "codec"
-rev = "aaa1aac9fa567c6ced1a30795b7833c9bc982fed"
+rev = "24dbbc96e50e3bfc3826eebf7acab4e9e749cab4"
 github = "open-lang/codec"
 reference = "branch main"
 
 [package.fetch]
-version = "0.1.0"
+version = "0.1.1"
 checksum = "d5317c74c0bea99201de35e48c940a1bfae5b04d959bf5f1f5796e1ff1a5513a"
 dependencies = ["codec"]
 
 [package.fetch.source]
 kind = "shelf"
 shelf = "fetch"
-rev = "4601cdc809ef315c3bcc3d62e2f8e9ce871c0d2f"
+rev = "5583ba08bd501d5a31e20210ef22a4d0c3cf8821"
 github = "open-lang/fetch"
 reference = "branch main"

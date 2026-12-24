@@ -25,7 +25,7 @@ fn make_client_state(send_fn, close_fn, opts, uses_headers = false) = {
     uses_headers: uses_headers,
     // By tool name: the arguments its schema wants in headers. `()` until a list.
     param_specs: shared.new(()),
-    client_info: opts.client_info ?? #{ "name": "olang-mcp-client", "version": "0.1.0" },
+    client_info: opts.client_info ?? #{ "name": "olang-mcp-client", "version": "0.1.1" },
     client_capabilities: opts.capabilities ?? #{},
 }
 

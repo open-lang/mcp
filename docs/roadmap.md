@@ -1,6 +1,6 @@
 # Roadmap
 
-mcp has servers and clients for the Model Context Protocol. The current version is 0.1.0, and the [changelog](../CHANGELOG.md) says what it has.
+mcp has servers and clients for the Model Context Protocol. The current version is 0.1.1, and the [changelog](../CHANGELOG.md) says what it has.
 
 ## Releases
 
