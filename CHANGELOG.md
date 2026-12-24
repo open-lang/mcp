@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `define_tool` reads `input` and `output`, as `@tool` does: a codec, or a record of fields. It used to ignore them, so the arguments were not checked and clients saw an empty schema. Anything else there is an error.
-- Runs on the released olang 1.1.3. The first version used field shorthand, which 1.1.3 does not have, and stopped with a parse error.
+- Needs olang 1.2.0 or newer.
 - A server with `enable_legacy_compat` answers clients of 2025-06-18, 2025-03-26 and 2024-11-05 as well as 2025-11-25, each in the revision it asks for. `with_compat` names only some of them.
 
 ## 0.1.0

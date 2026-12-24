@@ -6,7 +6,7 @@ mcp has servers and clients for the Model Context Protocol. The current version 
 
 | Release | Theme | Needs olang | Done when |
 |---|---|---|---|
-| 0.2, 28 February 2027 | Works with other implementations | 1.1.3 | it passes against an official SDK in both directions |
+| 0.2, 28 February 2027 | Works with other implementations | 1.2.0 | it passes against an official SDK in both directions |
 | 0.3, 15 August 2027 | Open connections over HTTP | 1.4.0 | an HTTP subscription stays open and carries events |
 
 ## 0.2
