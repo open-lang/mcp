@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- Needs olang 1.2.2 or newer.
+- The README says where `@tool` works in a packaged program: in the main file. It said it never does.
+
 ## 0.1.1
 
 - `define_tool` reads `input` and `output`, as `@tool` does: a codec, or a record of fields. It used to ignore them, so the arguments were not checked and clients saw an empty schema. Anything else there is an error.

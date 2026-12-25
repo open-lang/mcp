@@ -44,7 +44,7 @@ otc add open-lang/mcp
 otc add open-lang/codec
 ```
 
-It needs olang 1.2.0 or newer. It depends on
+It needs olang 1.2.2 or newer. It depends on
 [codec](https://github.com/open-lang/codec) for the shapes of arguments and
 results, and on [fetch](https://github.com/open-lang/fetch) for HTTP.
 
@@ -83,9 +83,10 @@ Not there yet:
 - A resource template has one `{name}` in each part of its path. The other forms of RFC 6570 are not read.
 - A client goes back no further than 2025-11-25. A server does not serve the older revisions' `resources/subscribe`, and does not read the batches of 2025-03-26.
 
-`@tool` does not work yet in a program packaged with `olang build --app`: olang
-1.2.0 does not find imported macros in the binary, and the program stops when
-it starts. Use `define_tool` there.
+`@tool` does not work yet in a program packaged with `olang build --app` when
+it is used in a module the main file imports. olang 1.2.2 does not find the
+macro there, and the program stops when it starts. In the main file it works.
+Elsewhere, use `define_tool`.
 
 ## Development
 

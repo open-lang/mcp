@@ -1,15 +1,15 @@
 # Roadmap
 
-mcp has servers and clients for the Model Context Protocol. The current version is 0.1.1, and the [changelog](../CHANGELOG.md) says what it has.
+mcp has servers and clients for the Model Context Protocol. The current version is 0.2.0, and the [changelog](../CHANGELOG.md) says what it has.
 
 ## Releases
 
 | Release | Theme | Needs olang | Done when |
 |---|---|---|---|
-| 0.2, 28 February 2027 | Works with other implementations | 1.2.0 | it passes against an official SDK in both directions |
-| 0.3, 15 August 2027 | Open connections over HTTP | 1.4.0 | an HTTP subscription stays open and carries events |
+| 0.3, 28 February 2027 | Works with other implementations | 1.2.2 | it passes against an official SDK in both directions |
+| 0.4, 15 August 2027 | Open connections over HTTP | 1.4.0 | an HTTP subscription stays open and carries events |
 
-## 0.2
+## 0.3
 
 | Item | Evidence | Done when |
 |---|---|---|
@@ -17,7 +17,7 @@ mcp has servers and clients for the Model Context Protocol. The current version 
 | Pages for long lists on the server | the server answers the whole list | `new_server` takes a page size | <!-- MCP-4 -->
 | `completion/complete` | a client cannot ask for suggested values | a prompt argument and a template parameter can name a function that suggests values | <!-- MCP-5 -->
 
-## 0.3
+## 0.4
 
 | Item | Evidence | Done when |
 |---|---|---|
